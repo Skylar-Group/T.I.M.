@@ -1153,6 +1153,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               <AdminOpenScheduleManager
                 schedule={studioOpenSchedule}
                 adminName={activeAdmin.name}
+                courses={courses}
                 onSaved={(updated) => setStudioOpenSchedule(updated)}
               />
             )}
