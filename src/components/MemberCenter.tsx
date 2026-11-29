@@ -29,6 +29,7 @@ interface MemberCenterProps {
   onMemberLogout: () => void;
   onNotificationsChange: (unreadCount: number) => void;
   onOpenAdmin: () => void;
+  onOpenArtisanPortal?: () => void;
 }
 
 const STATUS_LABEL: Record<PaymentStatus, string> = {
@@ -48,6 +49,7 @@ export const MemberCenter: React.FC<MemberCenterProps> = ({
   onMemberLogout,
   onNotificationsChange,
   onOpenAdmin,
+  onOpenArtisanPortal,
 }) => {
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [phone, setPhone] = useState('');
@@ -288,7 +290,16 @@ export const MemberCenter: React.FC<MemberCenterProps> = ({
             </button>
           </form>
 
-          <div className="pt-4 border-t border-[#e0d8d3] text-center">
+          <div className="pt-4 border-t border-[#e0d8d3] flex flex-col items-center gap-2.5 text-center">
+            {onOpenArtisanPortal && (
+              <button
+                type="button"
+                onClick={onOpenArtisanPortal}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8c5e43] hover:text-[#70472d] cursor-pointer"
+              >
+                職人／導師？前往職人專區（開班申請・查詢課堂成本與按金）
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenAdmin}

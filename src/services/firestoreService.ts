@@ -33,9 +33,13 @@ import {
   AdminPermissions,
   AdminUser,
   Artisan,
+  ArtisanApprovalStatus,
+  ArtisanDepositDirection,
+  ArtisanDepositRecord,
   CmsRevision,
   ContactSubmission,
   Course,
+  CourseApprovalStatus,
   CourseStatus,
   Enrollment,
   GalleryWork,
@@ -55,6 +59,7 @@ import {
   PaymentStatus,
   SiteContent,
 } from '../types/atelier';
+import { sanitizeSessionPayOverrides } from '../utils/costUtils';
 
 export type BgRemovalMode = 'none' | 'auto' | 'black' | 'white';
 
@@ -687,6 +692,16 @@ export async function saveCourse(course: Omit<Course, 'id'> & { id?: string }): 
       sessionDates: cleanDates,
       courseStatus: (course.courseStatus || 'recruiting') as CourseStatus,
       instructorPayPerSession: Math.max(0, Number(course.instructorPayPerSession ?? 0)),
+      instructorFee: Math.max(
+        0,
+        Number(
+          course.instructorFee !== undefined
+            ? course.instructorFee
+            : course.instructorPayPerSession ?? 0
+        )
+      ),
+      materialCost: Math.max(0, Number(course.materialCost ?? 0)),
+      sessionPayOverrides: sanitizeSessionPayOverrides(course.sessionPayOverrides),
       price: Math.max(0, Number(course.price)),
       maxSeats: Math.max(1, Number(course.maxSeats)),
       enrolledCount: Math.max(0, Number(course.enrolledCount)),
@@ -702,6 +717,11 @@ export async function saveCourse(course: Omit<Course, 'id'> & { id?: string }): 
       isVisible: Boolean(course.isVisible),
       order: Number(course.order ?? 0),
       fieldVisibility: sanitizeFieldVisibility(course.fieldVisibility),
+      approvalStatus: (course.approvalStatus || 'approved') as CourseApprovalStatus,
+      reviewNote: (course.reviewNote || '').slice(0, 600),
+      lastEditedByRole: (course.lastEditedByRole || 'admin') as 'artisan' | 'admin',
+      artisanConfirmedAt: (course.artisanConfirmedAt || '').slice(0, 40),
+      publishedAt: (course.publishedAt || '').slice(0, 40),
       updatedAt: serverTimestamp(),
     };
     if (isEdit && course.id) {
@@ -731,6 +751,11 @@ export async function duplicateCourse(source: Course, totalCoursesCount: number)
     title: `${source.title}（複本）`.slice(0, 120),
     enrolledCount: 0,
     courseStatus: 'recruiting',
+    approvalStatus: 'approved',
+    reviewNote: '由管理員複製建立',
+    lastEditedByRole: 'admin',
+    artisanConfirmedAt: '',
+    publishedAt: '',
     isVisible: false,
     order: totalCoursesCount + 1,
   });
@@ -763,10 +788,11 @@ export async function saveArtisan(artisan: Omit<Artisan, 'id'> & { id?: string }
   const path = isEdit ? `artisans/${artisan.id}` : 'artisans';
   try {
     const payload = {
+      ownerUid: (artisan.ownerUid || '').slice(0, 128),
       name: artisan.name.slice(0, 80),
       specialty: artisan.specialty.slice(0, 100),
       yearsExperience: Math.max(0, Number(artisan.yearsExperience)),
-      phone: (artisan.phone || '').trim().slice(0, 30),
+      phone: normalizePhone(artisan.phone || '').slice(0, 30),
       defaultSessionPay: Math.max(0, Number(artisan.defaultSessionPay ?? 0)),
       quote: artisan.quote.slice(0, 300),
       bio: artisan.bio.slice(0, 2000),
@@ -775,6 +801,11 @@ export async function saveArtisan(artisan: Omit<Artisan, 'id'> & { id?: string }
       isVisible: Boolean(artisan.isVisible),
       order: Number(artisan.order ?? 0),
       fieldVisibility: sanitizeFieldVisibility(artisan.fieldVisibility),
+      approvalStatus: (artisan.approvalStatus || 'approved') as ArtisanApprovalStatus,
+      reviewNote: (artisan.reviewNote || '').slice(0, 500),
+      hasPasscode: Boolean(artisan.hasPasscode),
+      depositRequiredAmount: Math.max(0, Number(artisan.depositRequiredAmount ?? 0)),
+      depositStatus: (artisan.depositStatus || 'unpaid') as 'unpaid' | 'held' | 'partial_refunded' | 'refunded',
       updatedAt: serverTimestamp(),
     };
     if (isEdit && artisan.id) {
@@ -1314,7 +1345,19 @@ export async function saveInstructorSession(
       attendanceStatus: (record.attendanceStatus || 'present') as InstructorAttendanceStatus,
       substituteName: (record.substituteName || '').slice(0, 80),
       payAmount: Math.max(0, Number(record.payAmount ?? 0)),
+      instructorFee: Math.max(
+        0,
+        Number(
+          record.instructorFee !== undefined
+            ? record.instructorFee
+            : record.payAmount ?? 0
+        )
+      ),
+      materialCost: Math.max(0, Number(record.materialCost ?? 0)),
       payStatus: (record.payStatus || 'unpaid') as 'unpaid' | 'paid',
+      paidAt: (record.paidAt || (record.payStatus === 'paid' ? new Date().toISOString().slice(0, 10) : '')).slice(0, 30),
+      payoutMethod: (record.payoutMethod || '').slice(0, 60),
+      payoutRef: (record.payoutRef || '').slice(0, 120),
       note: (record.note || '').slice(0, 500),
       updatedAt: serverTimestamp(),
     };
@@ -1343,6 +1386,686 @@ export async function deleteInstructorSession(id: string): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export async function fetchInstructorSessionsByArtisan(
+  artisanId: string
+): Promise<InstructorSessionRecord[]> {
+  if (!artisanId) return [];
+  const path = 'instructor_sessions';
+  try {
+    const q = query(collection(db, path), where('artisanId', '==', artisanId));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<InstructorSessionRecord, 'id'>) }))
+      .sort((a, b) => (b.sessionDate || '').localeCompare(a.sessionDate || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+// Artisan Deposit Ledger (交付按金 / 退回按金出入記錄)
+export async function fetchAllArtisanDeposits(): Promise<ArtisanDepositRecord[]> {
+  const path = 'artisan_deposits';
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<ArtisanDepositRecord, 'id'>) }))
+      .sort((a, b) => (b.transactionDate || '').localeCompare(a.transactionDate || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchArtisanDepositsByArtisan(
+  artisanId: string
+): Promise<ArtisanDepositRecord[]> {
+  if (!artisanId) return [];
+  const path = 'artisan_deposits';
+  try {
+    const q = query(collection(db, path), where('artisanId', '==', artisanId));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<ArtisanDepositRecord, 'id'>) }))
+      .sort((a, b) => (b.transactionDate || '').localeCompare(a.transactionDate || ''));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveArtisanDeposit(
+  record: Omit<ArtisanDepositRecord, 'id'> & { id?: string }
+): Promise<string> {
+  const isEdit = Boolean(record.id);
+  const path = isEdit ? `artisan_deposits/${record.id}` : 'artisan_deposits';
+  const cleanDate = (record.transactionDate || new Date().toISOString().slice(0, 10)).trim().slice(0, 20);
+  const cleanMonth = cleanDate.length >= 7 ? cleanDate.slice(0, 7) : record.monthKey.slice(0, 7);
+  try {
+    const payload = {
+      artisanId: record.artisanId.slice(0, 128),
+      artisanName: (record.artisanName || '未指定職人').slice(0, 80),
+      courseId: (record.courseId || '').slice(0, 128),
+      courseTitle: (record.courseTitle || '').slice(0, 120),
+      direction: (record.direction || 'deposit_in') as ArtisanDepositDirection,
+      amount: Math.max(0, Number(record.amount ?? 0)),
+      transactionDate: cleanDate,
+      monthKey: cleanMonth,
+      method: (record.method || '銀行轉帳').slice(0, 60),
+      referenceNo: (record.referenceNo || '').slice(0, 120),
+      status: (record.status || 'confirmed') as 'confirmed' | 'cancelled',
+      note: (record.note || '').slice(0, 500),
+      recordedBy: (record.recordedBy || '工坊管理員').slice(0, 80),
+      updatedAt: serverTimestamp(),
+    };
+    if (isEdit && record.id) {
+      await updateDoc(doc(db, 'artisan_deposits', record.id), {
+        ...payload,
+        createdAt: record.createdAt || serverTimestamp(),
+      });
+      return record.id;
+    } else {
+      const ref = await addDoc(collection(db, 'artisan_deposits'), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+      return ref.id;
+    }
+  } catch (error) {
+    handleFirestoreError(error, isEdit ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteArtisanDeposit(id: string): Promise<void> {
+  const path = `artisan_deposits/${id}`;
+  try {
+    await deleteDoc(doc(db, 'artisan_deposits', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// Artisan Portal Authentication, Profile & Bi-Directional Course Approval Workflow
+export async function registerArtisanWithPhonePin(params: {
+  name: string;
+  phone: string;
+  pin: string;
+  specialty: string;
+  yearsExperience: number;
+  defaultSessionPay?: number;
+  quote: string;
+  bio: string;
+  avatarUrl?: string;
+}): Promise<Artisan> {
+  const user = await ensureAnonymousSession();
+  const uid = user.uid;
+  const phone = normalizePhone(params.phone);
+  if (!/^[0-9+\-\s]{6,20}$/.test(phone)) {
+    throw new Error('請輸入正確的手提電話號碼');
+  }
+  if (!/^\d{6}$/.test(params.pin.trim())) {
+    throw new Error('請設定 6 位數純數字 PIN 碼');
+  }
+  if (!params.name.trim()) {
+    throw new Error('請填寫職人姓名／稱呼');
+  }
+
+  const pinHash = await hashPin(params.pin, phone);
+  const existingPassSnap = await getDoc(doc(db, 'artisan_passcodes', pinHash));
+  if (existingPassSnap.exists()) {
+    throw new Error('此手提電話與 PIN 碼已登記過職人帳號，請切換至「職人登入」直接登入');
+  }
+
+  const artisanRef = doc(collection(db, 'artisans'));
+  const passcodeRef = doc(db, 'artisan_passcodes', pinHash);
+  const identityRef = doc(db, 'artisan_identities', uid);
+
+  const artisanPayload = {
+    ownerUid: uid,
+    name: params.name.trim().slice(0, 80),
+    specialty: (params.specialty || '手工工藝創作').trim().slice(0, 100),
+    yearsExperience: Math.max(0, Number(params.yearsExperience ?? 1)),
+    phone,
+    defaultSessionPay: Math.max(0, Number(params.defaultSessionPay ?? 0)),
+    quote: (params.quote || '').trim().slice(0, 300),
+    bio: (params.bio || '').trim().slice(0, 2000),
+    avatarUrl: (params.avatarUrl || '').trim().slice(0, 300),
+    imageVisible: true,
+    isVisible: false,
+    order: 99,
+    fieldVisibility: {},
+    approvalStatus: 'pending' as ArtisanApprovalStatus,
+    reviewNote: '新職人登記申請，個人簡介待管理員審核後公開顯示',
+    hasPasscode: true,
+    depositRequiredAmount: 0,
+    depositStatus: 'unpaid' as const,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(artisanRef, artisanPayload);
+    batch.set(passcodeRef, {
+      artisanId: artisanRef.id,
+      ownerUid: uid,
+      isActive: true,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(identityRef, {
+      uid,
+      artisanId: artisanRef.id,
+      credentialHash: pinHash,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return {
+      id: artisanRef.id,
+      ...artisanPayload,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'artisans');
+  }
+}
+
+export async function loginArtisanWithPhonePin(
+  phoneInput: string,
+  pin: string
+): Promise<Artisan> {
+  const user = await ensureAnonymousSession();
+  const uid = user.uid;
+  const phone = normalizePhone(phoneInput);
+  if (!/^[0-9+\-\s]{6,20}$/.test(phone)) {
+    throw new Error('請輸入正確的職人手提電話號碼');
+  }
+  if (!/^\d{6}$/.test(pin.trim())) {
+    throw new Error('PIN 碼必須為 6 位數數字');
+  }
+
+  const pinHash = await hashPin(pin, phone);
+  const passSnap = await getDoc(doc(db, 'artisan_passcodes', pinHash));
+  if (!passSnap.exists()) {
+    throw new Error(
+      '找不到此手提電話與 6 位數 PIN 碼對應的職人帳號。若您為首次加入請點選「新職人登記」，或聯絡管理員協助設定初始 PIN 碼。'
+    );
+  }
+  const passData = passSnap.data() as { artisanId?: string; isActive?: boolean };
+  if (!passData.isActive || !passData.artisanId) {
+    throw new Error('此職人登入權限目前已被停用，請聯絡工坊管理員');
+  }
+
+  const identityRef = doc(db, 'artisan_identities', uid);
+  await setDoc(identityRef, {
+    uid,
+    artisanId: passData.artisanId,
+    credentialHash: pinHash,
+    createdAt: serverTimestamp(),
+  });
+
+  const artisanSnap = await getDoc(doc(db, 'artisans', passData.artisanId));
+  if (!artisanSnap.exists()) {
+    await deleteDoc(identityRef).catch(() => {});
+    throw new Error('找不到對應的職人檔案資料，請聯絡工坊管理員');
+  }
+
+  return {
+    id: artisanSnap.id,
+    ...(artisanSnap.data() as Omit<Artisan, 'id'>),
+  };
+}
+
+export async function logoutArtisanSession(): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (uid) {
+    await deleteDoc(doc(db, 'artisan_identities', uid)).catch(() => {});
+  }
+}
+
+export async function changeOwnArtisanPin(params: {
+  artisanId: string;
+  phone: string;
+  currentPin: string;
+  newPin: string;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('安全連線已失效，請重新登入後再試');
+  const phone = normalizePhone(params.phone);
+  const currentPin = params.currentPin.trim();
+  const newPin = params.newPin.trim();
+  if (!/^\d{6}$/.test(currentPin) || !/^\d{6}$/.test(newPin)) {
+    throw new Error('PIN 碼必須為 6 位數純數字');
+  }
+  if (currentPin === newPin) {
+    throw new Error('新 PIN 碼不可與目前相同');
+  }
+
+  const oldHash = await hashPin(currentPin, phone);
+  const oldSnap = await getDoc(doc(db, 'artisan_passcodes', oldHash));
+  if (!oldSnap.exists() || oldSnap.data()?.artisanId !== params.artisanId) {
+    throw new Error('目前的 6 位數 PIN 碼不正確');
+  }
+
+  const newHash = await hashPin(newPin, phone);
+  await setDoc(doc(db, 'artisan_passcodes', newHash), {
+    artisanId: params.artisanId,
+    ownerUid: user.uid,
+    isActive: true,
+    updatedAt: serverTimestamp(),
+  });
+  await setDoc(doc(db, 'artisan_identities', user.uid), {
+    uid: user.uid,
+    artisanId: params.artisanId,
+    credentialHash: newHash,
+    createdAt: serverTimestamp(),
+  });
+  await deleteDoc(doc(db, 'artisan_passcodes', oldHash)).catch(() => {});
+}
+
+export async function adminSetArtisanPin(params: {
+  artisanId: string;
+  phone: string;
+  newPin: string;
+  isActive?: boolean;
+}): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('請先登入管理員安全工作階段');
+  const phone = normalizePhone(params.phone);
+  if (!/^[0-9+\-\s]{6,20}$/.test(phone)) {
+    throw new Error('請先輸入有效的職人手提電話號碼，方可設定 PIN 碼');
+  }
+  if (!/^\d{6}$/.test(params.newPin.trim())) {
+    throw new Error('職人 PIN 碼必須為 6 位數純數字');
+  }
+  const pinHash = await hashPin(params.newPin, phone);
+  await setDoc(doc(db, 'artisan_passcodes', pinHash), {
+    artisanId: params.artisanId,
+    ownerUid: uid,
+    isActive: params.isActive !== false,
+    updatedAt: serverTimestamp(),
+  });
+  await updateDoc(doc(db, 'artisans', params.artisanId), {
+    phone,
+    hasPasscode: true,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function updateOwnArtisanProfile(
+  artisan: Artisan,
+  updates: {
+    name: string;
+    specialty: string;
+    yearsExperience: number;
+    defaultSessionPay?: number;
+    quote: string;
+    bio: string;
+    avatarUrl: string;
+    imageVisible: boolean;
+  }
+): Promise<Artisan> {
+  const path = `artisans/${artisan.id}`;
+  try {
+    const payload = {
+      name: updates.name.trim().slice(0, 80),
+      specialty: updates.specialty.trim().slice(0, 100),
+      yearsExperience: Math.max(0, Number(updates.yearsExperience ?? 0)),
+      phone: normalizePhone(artisan.phone || '').slice(0, 30),
+      defaultSessionPay: Math.max(
+        0,
+        Number(updates.defaultSessionPay ?? artisan.defaultSessionPay ?? 0)
+      ),
+      quote: updates.quote.trim().slice(0, 300),
+      bio: updates.bio.trim().slice(0, 2000),
+      avatarUrl: updates.avatarUrl.trim().slice(0, 300),
+      imageVisible: Boolean(updates.imageVisible),
+      isVisible: false,
+      approvalStatus: 'pending' as ArtisanApprovalStatus,
+      reviewNote: '職人更新了個人檔案，待管理員批核後於前台顯示',
+      updatedAt: serverTimestamp(),
+    };
+    await updateDoc(doc(db, 'artisans', artisan.id), payload);
+    return {
+      ...artisan,
+      ...payload,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchCoursesByArtisan(artisanId: string): Promise<Course[]> {
+  if (!artisanId) return [];
+  const path = 'courses';
+  try {
+    const q = query(collection(db, path), where('artisanId', '==', artisanId));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Course, 'id'>) }))
+      .sort((a, b) => getTimeMs(b.updatedAt) - getTimeMs(a.updatedAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function submitCourseByArtisan(
+  artisan: Artisan,
+  course: Partial<Course>
+): Promise<string> {
+  const isEdit = Boolean(course.id);
+  const path = isEdit ? `courses/${course.id}` : 'courses';
+  const cleanDates = Array.isArray(course.sessionDates)
+    ? course.sessionDates.filter((d) => typeof d === 'string' && d.trim() !== '').slice(0, 50)
+    : [];
+  try {
+    if (isEdit && course.id) {
+      await updateDoc(doc(db, 'courses', course.id), {
+        title: (course.title || '未命名開班申請').slice(0, 120),
+        category: (course.category || '陶藝拉坯').slice(0, 60),
+        level: (course.level || '初學入門').slice(0, 40),
+        duration: (course.duration || '14:00-17:00 (3 小時)').slice(0, 60),
+        startTime: (course.startTime || '14:00').slice(0, 10),
+        endTime: (course.endTime || '17:00').slice(0, 10),
+        totalSessions: Math.max(1, Math.min(50, Number(course.totalSessions ?? 1))),
+        sessionDates: cleanDates,
+        instructorPayPerSession: Math.max(0, Number(course.instructorPayPerSession ?? 0)),
+        instructorFee: Math.max(
+          0,
+          Number(
+            course.instructorFee !== undefined
+              ? course.instructorFee
+              : course.instructorPayPerSession ?? 0
+          )
+        ),
+        materialCost: Math.max(0, Number(course.materialCost ?? 0)),
+        sessionPayOverrides: sanitizeSessionPayOverrides(course.sessionPayOverrides),
+        maxSeats: Math.max(1, Number(course.maxSeats ?? 6)),
+        scheduleText: (course.scheduleText || '').slice(0, 160),
+        location: (course.location || '將軍澳工坊本館').slice(0, 120),
+        summary: (course.summary || '').slice(0, 500),
+        description: (course.description || '').slice(0, 4000),
+        materialsIncluded: (course.materialsIncluded || '含工坊材料與工具').slice(0, 1000),
+        imageUrl: (course.imageUrl || '').slice(0, 300),
+        imageVisible: Boolean(course.imageVisible ?? true),
+        artisanName: artisan.name.slice(0, 80),
+        isVisible: false,
+        approvalStatus: 'pending_admin' as CourseApprovalStatus,
+        reviewNote: (course.reviewNote || '職人已提交修改方案，待管理員審批').slice(0, 600),
+        lastEditedByRole: 'artisan',
+        updatedAt: serverTimestamp(),
+      });
+      return course.id;
+    } else {
+      const ref = await addDoc(collection(db, 'courses'), {
+        title: (course.title || '未命名開班申請').slice(0, 120),
+        category: (course.category || '陶藝拉坯').slice(0, 60),
+        level: (course.level || '初學入門').slice(0, 40),
+        duration: (course.duration || '14:00-17:00 (3 小時)').slice(0, 60),
+        startTime: (course.startTime || '14:00').slice(0, 10),
+        endTime: (course.endTime || '17:00').slice(0, 10),
+        totalSessions: Math.max(1, Math.min(50, Number(course.totalSessions ?? 1))),
+        sessionDates: cleanDates,
+        courseStatus: 'recruiting' as CourseStatus,
+        instructorPayPerSession: Math.max(0, Number(course.instructorPayPerSession ?? 0)),
+        instructorFee: Math.max(
+          0,
+          Number(
+            course.instructorFee !== undefined
+              ? course.instructorFee
+              : course.instructorPayPerSession ?? 0
+          )
+        ),
+        materialCost: Math.max(0, Number(course.materialCost ?? 0)),
+        sessionPayOverrides: sanitizeSessionPayOverrides(course.sessionPayOverrides),
+        price: 0,
+        maxSeats: Math.max(1, Number(course.maxSeats ?? 6)),
+        enrolledCount: 0,
+        scheduleText: (course.scheduleText || '').slice(0, 160),
+        location: (course.location || '將軍澳工坊本館').slice(0, 120),
+        summary: (course.summary || '').slice(0, 500),
+        description: (course.description || '').slice(0, 4000),
+        materialsIncluded: (course.materialsIncluded || '含工坊材料與工具').slice(0, 1000),
+        imageUrl: (course.imageUrl || '').slice(0, 300),
+        imageVisible: Boolean(course.imageVisible ?? true),
+        artisanId: artisan.id,
+        artisanName: artisan.name.slice(0, 80),
+        isVisible: false,
+        order: 99,
+        fieldVisibility: {},
+        approvalStatus: 'pending_admin' as CourseApprovalStatus,
+        reviewNote: (course.reviewNote || '職人已提交新開班申請，待管理員審批').slice(0, 600),
+        lastEditedByRole: 'artisan',
+        artisanConfirmedAt: '',
+        publishedAt: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return ref.id;
+    }
+  } catch (error) {
+    handleFirestoreError(error, isEdit ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function artisanConfirmCourseProposal(
+  courseId: string,
+  note?: string
+): Promise<void> {
+  const path = `courses/${courseId}`;
+  try {
+    await updateDoc(doc(db, 'courses', courseId), {
+      approvalStatus: 'artisan_confirmed' as CourseApprovalStatus,
+      lastEditedByRole: 'artisan',
+      artisanConfirmedAt: new Date().toISOString().slice(0, 19),
+      reviewNote: (
+        note ||
+        '職人已完成最後確認（時間、日子、每堂課堂成本價格及課程內容無誤），交由管理員安排正式上架。'
+      ).slice(0, 600),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// Backup & Restore Helpers (Strategy A Cloud Firestore + Strategy C JSON Export/Import)
+export interface AtelierBackupPayload {
+  version: string;
+  exportedAt: string;
+  artisans: Artisan[];
+  courses: Course[];
+  instructorSessions: InstructorSessionRecord[];
+  artisanDeposits: ArtisanDepositRecord[];
+}
+
+export function buildAtelierBackupJson(params: {
+  artisans: Artisan[];
+  courses: Course[];
+  instructorSessions: InstructorSessionRecord[];
+  artisanDeposits: ArtisanDepositRecord[];
+}): AtelierBackupPayload {
+  return {
+    version: '2.0',
+    exportedAt: new Date().toISOString(),
+    artisans: params.artisans,
+    courses: params.courses,
+    instructorSessions: params.instructorSessions,
+    artisanDeposits: params.artisanDeposits,
+  };
+}
+
+export async function restoreAtelierBackupJson(payload: AtelierBackupPayload): Promise<{
+  artisansCount: number;
+  coursesCount: number;
+  sessionsCount: number;
+  depositsCount: number;
+}> {
+  let artisansCount = 0;
+  let coursesCount = 0;
+  let sessionsCount = 0;
+  let depositsCount = 0;
+
+  if (Array.isArray(payload.artisans)) {
+    for (const a of payload.artisans) {
+      if (!a?.name) continue;
+      const { id, createdAt: _c, updatedAt: _u, ...rest } = a;
+      if (id && /^[a-zA-Z0-9_-]+$/.test(id)) {
+        const snap = await getDoc(doc(db, 'artisans', id));
+        await setDoc(doc(db, 'artisans', id), {
+          ownerUid: (rest.ownerUid || '').slice(0, 128),
+          name: rest.name.slice(0, 80),
+          specialty: (rest.specialty || '').slice(0, 100),
+          yearsExperience: Math.max(0, Number(rest.yearsExperience ?? 0)),
+          phone: normalizePhone(rest.phone || '').slice(0, 30),
+          defaultSessionPay: Math.max(0, Number(rest.defaultSessionPay ?? 0)),
+          quote: (rest.quote || '').slice(0, 300),
+          bio: (rest.bio || '').slice(0, 2000),
+          avatarUrl: (rest.avatarUrl || '').slice(0, 300),
+          imageVisible: Boolean(rest.imageVisible),
+          isVisible: Boolean(rest.isVisible),
+          order: Number(rest.order ?? 0),
+          fieldVisibility: sanitizeFieldVisibility(rest.fieldVisibility),
+          approvalStatus: (rest.approvalStatus || 'approved') as ArtisanApprovalStatus,
+          reviewNote: (rest.reviewNote || '').slice(0, 500),
+          hasPasscode: Boolean(rest.hasPasscode),
+          depositRequiredAmount: Math.max(0, Number(rest.depositRequiredAmount ?? 0)),
+          depositStatus: rest.depositStatus || 'unpaid',
+          createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        artisansCount++;
+      }
+    }
+  }
+
+  if (Array.isArray(payload.courses)) {
+    for (const c of payload.courses) {
+      if (!c?.title) continue;
+      const { id, createdAt: _c, updatedAt: _u, ...rest } = c;
+      if (id && /^[a-zA-Z0-9_-]+$/.test(id)) {
+        const snap = await getDoc(doc(db, 'courses', id));
+        const cleanDates = Array.isArray(rest.sessionDates)
+          ? rest.sessionDates.filter((d) => typeof d === 'string' && d.trim() !== '').slice(0, 50)
+          : [];
+        await setDoc(doc(db, 'courses', id), {
+          title: rest.title.slice(0, 120),
+          category: (rest.category || '陶藝拉坯').slice(0, 60),
+          level: (rest.level || '初學入門').slice(0, 40),
+          duration: (rest.duration || '').slice(0, 60),
+          startTime: (rest.startTime || '').slice(0, 10),
+          endTime: (rest.endTime || '').slice(0, 10),
+          totalSessions: Math.max(1, Math.min(50, Number(rest.totalSessions ?? 1))),
+          sessionDates: cleanDates,
+          courseStatus: (rest.courseStatus || 'recruiting') as CourseStatus,
+          instructorPayPerSession: Math.max(0, Number(rest.instructorPayPerSession ?? 0)),
+          instructorFee: Math.max(
+            0,
+            Number(
+              rest.instructorFee !== undefined
+                ? rest.instructorFee
+                : rest.instructorPayPerSession ?? 0
+            )
+          ),
+          materialCost: Math.max(0, Number(rest.materialCost ?? 0)),
+          sessionPayOverrides: sanitizeSessionPayOverrides(rest.sessionPayOverrides),
+          price: Math.max(0, Number(rest.price ?? 0)),
+          maxSeats: Math.max(1, Number(rest.maxSeats ?? 1)),
+          enrolledCount: Math.max(0, Number(rest.enrolledCount ?? 0)),
+          scheduleText: (rest.scheduleText || '').slice(0, 160),
+          location: (rest.location || '').slice(0, 120),
+          summary: (rest.summary || '').slice(0, 500),
+          description: (rest.description || '').slice(0, 4000),
+          materialsIncluded: (rest.materialsIncluded || '').slice(0, 1000),
+          imageUrl: (rest.imageUrl || '').slice(0, 300),
+          imageVisible: Boolean(rest.imageVisible),
+          artisanId: (rest.artisanId || '').slice(0, 128),
+          artisanName: (rest.artisanName || '').slice(0, 80),
+          isVisible: Boolean(rest.isVisible),
+          order: Number(rest.order ?? 0),
+          fieldVisibility: sanitizeFieldVisibility(rest.fieldVisibility),
+          approvalStatus: (rest.approvalStatus || 'approved') as CourseApprovalStatus,
+          reviewNote: (rest.reviewNote || '').slice(0, 600),
+          lastEditedByRole: (rest.lastEditedByRole || 'admin') as 'artisan' | 'admin',
+          artisanConfirmedAt: (rest.artisanConfirmedAt || '').slice(0, 40),
+          publishedAt: (rest.publishedAt || '').slice(0, 40),
+          createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        coursesCount++;
+      }
+    }
+  }
+
+  if (Array.isArray(payload.instructorSessions)) {
+    for (const s of payload.instructorSessions) {
+      if (!s?.sessionDate || !s?.artisanName) continue;
+      const { id, createdAt: _c, updatedAt: _u, ...rest } = s;
+      if (id && /^[a-zA-Z0-9_-]+$/.test(id)) {
+        const snap = await getDoc(doc(db, 'instructor_sessions', id));
+        const cleanDate = rest.sessionDate.trim().slice(0, 20);
+        const cleanMonth = cleanDate.length >= 7 ? cleanDate.slice(0, 7) : rest.monthKey.slice(0, 7);
+        await setDoc(doc(db, 'instructor_sessions', id), {
+          artisanId: (rest.artisanId || '').slice(0, 128),
+          artisanName: rest.artisanName.slice(0, 80),
+          courseId: (rest.courseId || '').slice(0, 128),
+          courseTitle: (rest.courseTitle || '未指定課程').slice(0, 120),
+          sessionDate: cleanDate,
+          monthKey: cleanMonth,
+          startTime: (rest.startTime || '').slice(0, 10),
+          endTime: (rest.endTime || '').slice(0, 10),
+          durationText: (rest.durationText || '').slice(0, 60),
+          attendanceStatus: rest.attendanceStatus || 'present',
+          substituteName: (rest.substituteName || '').slice(0, 80),
+          payAmount: Math.max(0, Number(rest.payAmount ?? 0)),
+          instructorFee: Math.max(
+            0,
+            Number(
+              rest.instructorFee !== undefined ? rest.instructorFee : rest.payAmount ?? 0
+            )
+          ),
+          materialCost: Math.max(0, Number(rest.materialCost ?? 0)),
+          payStatus: rest.payStatus || 'unpaid',
+          paidAt: (rest.paidAt || '').slice(0, 30),
+          payoutMethod: (rest.payoutMethod || '').slice(0, 60),
+          payoutRef: (rest.payoutRef || '').slice(0, 120),
+          note: (rest.note || '').slice(0, 500),
+          createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        sessionsCount++;
+      }
+    }
+  }
+
+  if (Array.isArray(payload.artisanDeposits)) {
+    for (const dep of payload.artisanDeposits) {
+      if (!dep?.artisanId || !dep?.transactionDate) continue;
+      const { id, createdAt: _c, updatedAt: _u, ...rest } = dep;
+      if (id && /^[a-zA-Z0-9_-]+$/.test(id)) {
+        const snap = await getDoc(doc(db, 'artisan_deposits', id));
+        const cleanDate = rest.transactionDate.trim().slice(0, 20);
+        const cleanMonth = cleanDate.length >= 7 ? cleanDate.slice(0, 7) : rest.monthKey.slice(0, 7);
+        await setDoc(doc(db, 'artisan_deposits', id), {
+          artisanId: rest.artisanId.slice(0, 128),
+          artisanName: (rest.artisanName || '未指定職人').slice(0, 80),
+          courseId: (rest.courseId || '').slice(0, 128),
+          courseTitle: (rest.courseTitle || '').slice(0, 120),
+          direction: rest.direction || 'deposit_in',
+          amount: Math.max(0, Number(rest.amount ?? 0)),
+          transactionDate: cleanDate,
+          monthKey: cleanMonth,
+          method: (rest.method || '銀行轉帳').slice(0, 60),
+          referenceNo: (rest.referenceNo || '').slice(0, 120),
+          status: rest.status || 'confirmed',
+          note: (rest.note || '').slice(0, 500),
+          recordedBy: (rest.recordedBy || '備份還原').slice(0, 80),
+          createdAt: snap.exists() ? snap.data().createdAt || serverTimestamp() : serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        depositsCount++;
+      }
+    }
+  }
+
+  return { artisansCount, coursesCount, sessionsCount, depositsCount };
 }
 
 // Notifications
@@ -1883,6 +2606,7 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
           cms: true,
           media: true,
           courses: true,
+          artisans: true,
           members: true,
           payments: true,
           accounting: true,

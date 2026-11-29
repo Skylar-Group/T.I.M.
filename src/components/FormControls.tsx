@@ -342,6 +342,96 @@ export const TextFieldWithVisibility: React.FC<TextFieldWithVisibilityProps> = (
   );
 };
 
+interface CleanNumberInputProps {
+  value: number | undefined;
+  onChange: (value: number) => void;
+  min?: number;
+  max?: number;
+  placeholder?: string;
+  required?: boolean;
+  allowEmpty?: boolean;
+  onClear?: () => void;
+  className?: string;
+}
+
+export const CleanNumberInput: React.FC<CleanNumberInputProps> = ({
+  value,
+  onChange,
+  min = 0,
+  max,
+  placeholder,
+  required = false,
+  allowEmpty = false,
+  onClear,
+  className = 'w-full h-11 px-3.5 rounded-lg bg-white border border-[#e0d8d3] text-sm text-[#1b1c1c] tabular-nums focus:outline-none focus:border-[#8c5e43]',
+}) => {
+  const [draft, setDraft] = useState<string>(
+    value === undefined || value === null ? '' : String(value)
+  );
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(value === undefined || value === null ? '' : String(value));
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      required={required}
+      value={draft}
+      onFocus={() => {
+        setFocused(true);
+        if (draft === '0' && !allowEmpty) {
+          setDraft('');
+        }
+      }}
+      onChange={(e) => {
+        const cleaned = e.target.value.replace(/[^\d.]/g, '');
+        setDraft(cleaned);
+        if (cleaned === '') {
+          if (allowEmpty && onClear) {
+            onClear();
+          } else {
+            onChange(Math.max(min, 0));
+          }
+          return;
+        }
+        const parsed = Number(cleaned);
+        if (Number.isFinite(parsed)) {
+          let bounded = Math.max(min, parsed);
+          if (typeof max === 'number') bounded = Math.min(max, bounded);
+          onChange(bounded);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        if (draft === '') {
+          if (allowEmpty && onClear) {
+            onClear();
+          } else {
+            const fallback = Math.max(min, 0);
+            setDraft(String(fallback));
+            onChange(fallback);
+          }
+        } else {
+          const parsed = Number(draft);
+          if (Number.isFinite(parsed)) {
+            let bounded = Math.max(min, parsed);
+            if (typeof max === 'number') bounded = Math.min(max, bounded);
+            setDraft(String(bounded));
+            onChange(bounded);
+          }
+        }
+      }}
+      placeholder={placeholder}
+      className={className}
+    />
+  );
+};
+
 interface NumberFieldWithVisibilityProps {
   label: string;
   value: number;
@@ -368,13 +458,11 @@ export const NumberFieldWithVisibility: React.FC<NumberFieldWithVisibilityProps>
         visible={visible}
         onToggleVisible={onToggleVisible}
       />
-      <input
-        type="number"
+      <CleanNumberInput
         min={min}
         value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
+        onChange={onChange}
         placeholder={placeholder}
-        className="w-full h-11 px-3.5 rounded-lg bg-white border border-[#e0d8d3] text-sm text-[#1b1c1c] tabular-nums focus:outline-none focus:border-[#8c5e43]"
       />
     </label>
   );

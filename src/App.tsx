@@ -35,6 +35,7 @@ import { StorefrontPages } from './components/StorefrontPages';
 import { EnrollmentModal } from './components/EnrollmentModal';
 import { MemberCenter } from './components/MemberCenter';
 import { AdminConsole } from './components/AdminConsole';
+import { ArtisanPortal } from './components/ArtisanPortal';
 
 const SITE_CONTENT_CACHE_KEY = 'atelier_cached_site_content_v1';
 
@@ -77,7 +78,7 @@ function writeCachedSiteContent(content: SiteContent): void {
 
 function AtelierApp() {
   const [initialCachedContent] = useState<SiteContent | null>(() => readCachedSiteContent());
-  const [currentPage, setCurrentPage] = useState<PublicPageKey | 'course-detail' | 'admin'>('home');
+  const [currentPage, setCurrentPage] = useState<PublicPageKey | 'course-detail' | 'admin' | 'artisan'>('home');
   const [siteContent, setSiteContent] = useState<SiteContent>(
     initialCachedContent || DEFAULT_SITE_CONTENT
   );
@@ -94,6 +95,7 @@ function AtelierApp() {
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
   const [bookingCourse, setBookingCourse] = useState<Course | null>(null);
   const [activeMember, setActiveMember] = useState<Member | null>(null);
+  const [activeArtisan, setActiveArtisan] = useState<Artisan | null>(null);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [firebaseReady, setFirebaseReady] = useState(false);
   const [contentHydrated, setContentHydrated] = useState(Boolean(initialCachedContent));
@@ -142,7 +144,7 @@ function AtelierApp() {
     }
   }, [contentHydrated, siteContent.brandName, siteContent.footer?.browserTabTitle]);
 
-  const handleNavigate = (page: PublicPageKey | 'admin') => {
+  const handleNavigate = (page: PublicPageKey | 'admin' | 'artisan') => {
     setCurrentPage(page);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -186,6 +188,15 @@ function AtelierApp() {
             }}
             onNotificationsChange={setUnreadNotifications}
             onOpenAdmin={() => handleNavigate('admin')}
+            onOpenArtisanPortal={() => handleNavigate('artisan')}
+          />
+        ) : currentPage === 'artisan' ? (
+          <ArtisanPortal
+            activeArtisan={activeArtisan}
+            onArtisanLogin={(art) => setActiveArtisan(art)}
+            onArtisanLogout={() => setActiveArtisan(null)}
+            onExitToStorefront={() => handleNavigate('home')}
+            onCatalogRefresh={loadPublicData}
           />
         ) : (
           <StorefrontPages
@@ -202,6 +213,7 @@ function AtelierApp() {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onBookCourse={(course) => setBookingCourse(course)}
+            onOpenArtisanPortal={() => handleNavigate('artisan')}
             firebaseReady={firebaseReady}
           />
         )}
@@ -269,6 +281,13 @@ function AtelierApp() {
                   className="hover:text-[#70472d] cursor-pointer"
                 >
                   會員中心
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('artisan')}
+                  className="hover:text-[#70472d] cursor-pointer"
+                >
+                  職人專區（導師登入）
                 </button>
                 <button
                   type="button"

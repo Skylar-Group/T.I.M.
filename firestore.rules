@@ -52,6 +52,19 @@ service cloud.firestore {
       );
     }
 
+    function isActiveArtisan() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/artisan_identities/$(request.auth.uid));
+    }
+
+    function isArtisanOwner(artisanId) {
+      return isSignedIn() &&
+        artisanId is string &&
+        artisanId.size() > 0 &&
+        exists(/databases/$(database)/documents/artisan_identities/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/artisan_identities/$(request.auth.uid)).data.artisanId == artisanId;
+    }
+
     function isValidSiteContent(data) {
       return data.keys().hasAll([
         'brandName', 'brandVisible', 'navItems', 'hero', 'philosophy',
@@ -120,9 +133,12 @@ service cloud.firestore {
         'imageUrl', 'imageVisible', 'artisanId', 'artisanName', 'isVisible', 'order', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'title', 'category', 'level', 'duration', 'startTime', 'endTime', 'totalSessions',
-        'sessionDates', 'courseStatus', 'instructorPayPerSession', 'price', 'maxSeats', 'enrolledCount',
+        'sessionDates', 'courseStatus', 'instructorPayPerSession', 'instructorFee', 'materialCost', 'sessionPayOverrides',
+        'price', 'maxSeats', 'enrolledCount',
         'scheduleText', 'location', 'summary', 'description', 'materialsIncluded',
-        'imageUrl', 'imageVisible', 'artisanId', 'artisanName', 'isVisible', 'order', 'fieldVisibility', 'createdAt', 'updatedAt'
+        'imageUrl', 'imageVisible', 'artisanId', 'artisanName', 'isVisible', 'order', 'fieldVisibility',
+        'approvalStatus', 'reviewNote', 'lastEditedByRole', 'artisanConfirmedAt', 'publishedAt',
+        'createdAt', 'updatedAt'
       ]) &&
       data.title is string && data.title.size() > 0 && data.title.size() <= 120 &&
       data.category is string && data.category.size() > 0 && data.category.size() <= 60 &&
@@ -134,6 +150,9 @@ service cloud.firestore {
       (!('sessionDates' in data) || (data.sessionDates is list && data.sessionDates.size() <= 50)) &&
       (!('courseStatus' in data) || data.courseStatus in ['recruiting', 'ongoing', 'completed']) &&
       (!('instructorPayPerSession' in data) || (data.instructorPayPerSession is number && data.instructorPayPerSession >= 0)) &&
+      (!('instructorFee' in data) || (data.instructorFee is number && data.instructorFee >= 0)) &&
+      (!('materialCost' in data) || (data.materialCost is number && data.materialCost >= 0)) &&
+      (!('sessionPayOverrides' in data) || (data.sessionPayOverrides is map && data.sessionPayOverrides.size() <= 50)) &&
       data.price is number && data.price >= 0 &&
       data.maxSeats is number && data.maxSeats > 0 &&
       data.enrolledCount is number && data.enrolledCount >= 0 &&
@@ -149,6 +168,11 @@ service cloud.firestore {
       data.isVisible is bool &&
       data.order is number &&
       (!('fieldVisibility' in data) || (data.fieldVisibility is map && data.fieldVisibility.size() <= 30)) &&
+      (!('approvalStatus' in data) || data.approvalStatus in ['pending_admin', 'pending_artisan_confirm', 'artisan_confirmed', 'approved', 'rejected']) &&
+      (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 600)) &&
+      (!('lastEditedByRole' in data) || data.lastEditedByRole in ['artisan', 'admin']) &&
+      (!('artisanConfirmedAt' in data) || (data.artisanConfirmedAt is string && data.artisanConfirmedAt.size() <= 40)) &&
+      (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 40)) &&
       data.createdAt is timestamp &&
       data.updatedAt == request.time;
     }
@@ -158,9 +182,12 @@ service cloud.firestore {
         'name', 'specialty', 'yearsExperience', 'quote', 'bio',
         'avatarUrl', 'imageVisible', 'isVisible', 'order', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
-        'name', 'specialty', 'yearsExperience', 'phone', 'defaultSessionPay', 'quote', 'bio',
-        'avatarUrl', 'imageVisible', 'isVisible', 'order', 'fieldVisibility', 'createdAt', 'updatedAt'
+        'ownerUid', 'name', 'specialty', 'yearsExperience', 'phone', 'defaultSessionPay', 'quote', 'bio',
+        'avatarUrl', 'imageVisible', 'isVisible', 'order', 'fieldVisibility',
+        'approvalStatus', 'reviewNote', 'hasPasscode', 'depositRequiredAmount', 'depositStatus',
+        'createdAt', 'updatedAt'
       ]) &&
+      (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128)) &&
       data.name is string && data.name.size() > 0 && data.name.size() <= 80 &&
       data.specialty is string && data.specialty.size() <= 100 &&
       data.yearsExperience is number && data.yearsExperience >= 0 &&
@@ -173,6 +200,55 @@ service cloud.firestore {
       data.isVisible is bool &&
       data.order is number &&
       (!('fieldVisibility' in data) || (data.fieldVisibility is map && data.fieldVisibility.size() <= 30)) &&
+      (!('approvalStatus' in data) || data.approvalStatus in ['pending', 'approved', 'rejected']) &&
+      (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500)) &&
+      (!('hasPasscode' in data) || data.hasPasscode is bool) &&
+      (!('depositRequiredAmount' in data) || (data.depositRequiredAmount is number && data.depositRequiredAmount >= 0)) &&
+      (!('depositStatus' in data) || data.depositStatus in ['unpaid', 'held', 'partial_refunded', 'refunded']) &&
+      data.createdAt is timestamp &&
+      data.updatedAt == request.time;
+    }
+
+    function isValidArtisanPasscode(data) {
+      return data.keys().hasAll(['artisanId', 'ownerUid', 'isActive', 'updatedAt']) &&
+        data.keys().hasOnly(['artisanId', 'ownerUid', 'isActive', 'updatedAt']) &&
+        isValidId(data.artisanId) &&
+        data.ownerUid is string && data.ownerUid.size() <= 128 &&
+        data.isActive is bool &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidArtisanIdentity(data) {
+      return data.keys().hasAll(['uid', 'artisanId', 'credentialHash', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'artisanId', 'credentialHash', 'createdAt']) &&
+        data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        isValidId(data.artisanId) &&
+        isValidId(data.credentialHash) &&
+        data.createdAt == request.time;
+    }
+
+    function isValidArtisanDeposit(data) {
+      return data.keys().hasAll([
+        'artisanId', 'artisanName', 'direction', 'amount', 'transactionDate', 'monthKey',
+        'method', 'referenceNo', 'status', 'note', 'recordedBy', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'artisanId', 'artisanName', 'courseId', 'courseTitle', 'direction', 'amount',
+        'transactionDate', 'monthKey', 'method', 'referenceNo', 'status', 'note', 'recordedBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.artisanId) &&
+      data.artisanName is string && data.artisanName.size() > 0 && data.artisanName.size() <= 80 &&
+      (!('courseId' in data) || (data.courseId is string && data.courseId.size() <= 128)) &&
+      (!('courseTitle' in data) || (data.courseTitle is string && data.courseTitle.size() <= 120)) &&
+      data.direction in ['deposit_in', 'deposit_refund'] &&
+      data.amount is number && data.amount >= 0 &&
+      data.transactionDate is string && data.transactionDate.size() >= 8 && data.transactionDate.size() <= 20 &&
+      data.monthKey is string && data.monthKey.size() == 7 &&
+      data.method is string && data.method.size() <= 60 &&
+      data.referenceNo is string && data.referenceNo.size() <= 120 &&
+      data.status in ['confirmed', 'cancelled'] &&
+      data.note is string && data.note.size() <= 500 &&
+      data.recordedBy is string && data.recordedBy.size() <= 80 &&
       data.createdAt is timestamp &&
       data.updatedAt == request.time;
     }
@@ -345,7 +421,8 @@ service cloud.firestore {
       ]) && data.keys().hasOnly([
         'artisanId', 'artisanName', 'courseId', 'courseTitle', 'sessionDate', 'monthKey',
         'startTime', 'endTime', 'durationText', 'attendanceStatus', 'substituteName',
-        'payAmount', 'payStatus', 'note', 'createdAt', 'updatedAt'
+        'payAmount', 'instructorFee', 'materialCost', 'payStatus', 'paidAt', 'payoutMethod', 'payoutRef',
+        'note', 'createdAt', 'updatedAt'
       ]) &&
       data.artisanId is string && data.artisanId.size() <= 128 &&
       data.artisanName is string && data.artisanName.size() > 0 && data.artisanName.size() <= 80 &&
@@ -359,7 +436,12 @@ service cloud.firestore {
       data.attendanceStatus in ['present', 'leave', 'substitute', 'cancelled'] &&
       data.substituteName is string && data.substituteName.size() <= 80 &&
       data.payAmount is number && data.payAmount >= 0 &&
+      (!('instructorFee' in data) || (data.instructorFee is number && data.instructorFee >= 0)) &&
+      (!('materialCost' in data) || (data.materialCost is number && data.materialCost >= 0)) &&
       data.payStatus in ['unpaid', 'paid'] &&
+      (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 30)) &&
+      (!('payoutMethod' in data) || (data.payoutMethod is string && data.payoutMethod.size() <= 60)) &&
+      (!('payoutRef' in data) || (data.payoutRef is string && data.payoutRef.size() <= 120)) &&
       data.note is string && data.note.size() <= 500 &&
       data.createdAt is timestamp &&
       data.updatedAt == request.time;
@@ -393,27 +475,117 @@ service cloud.firestore {
     match /media_assets/{assetId} {
       allow get: if isValidId(assetId) && (existing().isPublic == true || isAdmin() || (isSignedIn() && existing().uploadedByUid == request.auth.uid));
       allow list: if isAdmin() || resource.data.isPublic == true || (isSignedIn() && resource.data.uploadedByUid == request.auth.uid);
-      allow create: if isValidId(assetId) && isSignedIn() && isValidMediaAsset(incoming()) && (isAdmin() || (incoming().isPublic == false && incoming().category == 'receipt'));
+      allow create: if isValidId(assetId) && isSignedIn() && isValidMediaAsset(incoming()) && (
+        isAdmin() ||
+        (incoming().isPublic == false && incoming().category == 'receipt') ||
+        (isActiveArtisan() && incoming().isPublic == true && incoming().category in ['course', 'artisan'])
+      );
       allow update: if isValidId(assetId) && isAdmin() && isValidMediaAsset(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(assetId) && isAdmin();
     }
 
-    // Workshop courses catalog
+    // Workshop courses catalog (admin + artisan workflow)
     match /courses/{courseId} {
       allow get: if isValidId(courseId);
       allow list: if true;
-      allow create: if isValidId(courseId) && isAdmin() && isValidCourse(incoming()) && incoming().createdAt == request.time;
-      allow update: if isValidId(courseId) && isAdmin() && isValidCourse(incoming()) && incoming().createdAt == existing().createdAt;
+      allow create: if isValidId(courseId) && isSignedIn() && isValidCourse(incoming()) && incoming().createdAt == request.time && (
+        isAdmin() || (
+          isArtisanOwner(incoming().artisanId) &&
+          incoming().approvalStatus == 'pending_admin' &&
+          incoming().isVisible == false &&
+          incoming().enrolledCount == 0 &&
+          incoming().price == 0
+        )
+      );
+      allow update: if isValidId(courseId) && isSignedIn() && isValidCourse(incoming()) && incoming().createdAt == existing().createdAt && (
+        isAdmin() || (
+          isArtisanOwner(existing().artisanId) &&
+          incoming().artisanId == existing().artisanId &&
+          incoming().enrolledCount == existing().enrolledCount &&
+          incoming().price == existing().price &&
+          incoming().isVisible == false &&
+          (
+            (
+              existing().approvalStatus == 'pending_artisan_confirm' &&
+              incoming().approvalStatus == 'artisan_confirmed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'reviewNote', 'lastEditedByRole', 'artisanConfirmedAt', 'updatedAt'])
+            ) || (
+              incoming().approvalStatus == 'pending_admin' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'category', 'level', 'duration', 'startTime', 'endTime', 'totalSessions',
+                'sessionDates', 'instructorPayPerSession', 'instructorFee', 'materialCost', 'sessionPayOverrides',
+                'maxSeats', 'scheduleText', 'location',
+                'summary', 'description', 'materialsIncluded', 'imageUrl', 'imageVisible',
+                'artisanName', 'isVisible', 'approvalStatus', 'reviewNote', 'lastEditedByRole', 'updatedAt'
+              ])
+            )
+          )
+        )
+      );
       allow delete: if isValidId(courseId) && isAdmin();
     }
 
-    // Workshop artisans
+    // Workshop artisans (admin + artisan self-registration/profile update)
     match /artisans/{artisanId} {
       allow get: if isValidId(artisanId);
       allow list: if true;
-      allow create: if isValidId(artisanId) && isAdmin() && isValidArtisan(incoming()) && incoming().createdAt == request.time;
-      allow update: if isValidId(artisanId) && isAdmin() && isValidArtisan(incoming()) && incoming().createdAt == existing().createdAt;
+      allow create: if isValidId(artisanId) && isSignedIn() && isValidArtisan(incoming()) && incoming().createdAt == request.time && (
+        isAdmin() || (
+          incoming().ownerUid == request.auth.uid &&
+          incoming().approvalStatus == 'pending' &&
+          incoming().isVisible == false &&
+          incoming().hasPasscode == true
+        )
+      );
+      allow update: if isValidId(artisanId) && isSignedIn() && isValidArtisan(incoming()) && incoming().createdAt == existing().createdAt && (
+        isAdmin() || (
+          isArtisanOwner(artisanId) &&
+          incoming().approvalStatus == 'pending' &&
+          incoming().isVisible == false &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'specialty', 'yearsExperience', 'phone', 'defaultSessionPay', 'quote', 'bio',
+            'avatarUrl', 'imageVisible', 'isVisible', 'approvalStatus', 'reviewNote', 'updatedAt'
+          ])
+        )
+      );
       allow delete: if isValidId(artisanId) && isAdmin();
+    }
+
+    // Artisan UID identities
+    match /artisan_identities/{uid} {
+      allow get: if isValidId(uid) && (isAdmin() || (isSignedIn() && uid == request.auth.uid));
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && isSignedIn() && isValidArtisanIdentity(incoming()) && (
+        isAdmin() || (
+          uid == request.auth.uid &&
+          incoming().uid == request.auth.uid &&
+          existsAfter(/databases/$(database)/documents/artisan_passcodes/$(incoming().credentialHash)) &&
+          getAfter(/databases/$(database)/documents/artisan_passcodes/$(incoming().credentialHash)).data.isActive == true &&
+          getAfter(/databases/$(database)/documents/artisan_passcodes/$(incoming().credentialHash)).data.artisanId == incoming().artisanId
+        )
+      );
+      allow delete: if isValidId(uid) && (isAdmin() || (isSignedIn() && uid == request.auth.uid));
+    }
+
+    // Artisan hashed Phone+PIN lookup (no PII, list forbidden)
+    match /artisan_passcodes/{credentialHash} {
+      allow get: if isValidId(credentialHash) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(credentialHash) && isSignedIn() && isValidArtisanPasscode(incoming()) && (
+        isAdmin() || (
+          incoming().ownerUid == request.auth.uid &&
+          incoming().isActive == true &&
+          (
+            (
+              !exists(/databases/$(database)/documents/artisans/$(incoming().artisanId)) &&
+              existsAfter(/databases/$(database)/documents/artisans/$(incoming().artisanId)) &&
+              getAfter(/databases/$(database)/documents/artisans/$(incoming().artisanId)).data.ownerUid == request.auth.uid
+            ) ||
+            isArtisanOwner(incoming().artisanId)
+          )
+        )
+      );
+      allow update, delete: if isValidId(credentialHash) && (isAdmin() || isArtisanOwner(existing().artisanId));
     }
 
     // Gallery artworks
@@ -560,10 +732,19 @@ service cloud.firestore {
 
     // Instructor teaching logs, leave, payroll & monthly class accounting records
     match /instructor_sessions/{recordId} {
-      allow get: if isValidId(recordId) && isAdmin();
-      allow list: if isAdmin();
+      allow get: if isValidId(recordId) && (isAdmin() || isArtisanOwner(existing().artisanId));
+      allow list: if isAdmin() || isArtisanOwner(resource.data.artisanId);
       allow create: if isValidId(recordId) && isAdmin() && isValidInstructorSession(incoming()) && incoming().createdAt == request.time;
       allow update: if isValidId(recordId) && isAdmin() && isValidInstructorSession(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(recordId) && isAdmin();
+    }
+
+    // Instructor security deposit payments & refund transaction ledger
+    match /artisan_deposits/{recordId} {
+      allow get: if isValidId(recordId) && (isAdmin() || isArtisanOwner(existing().artisanId));
+      allow list: if isAdmin() || isArtisanOwner(resource.data.artisanId);
+      allow create: if isValidId(recordId) && isAdmin() && isValidArtisanDeposit(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(recordId) && isAdmin() && isValidArtisanDeposit(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(recordId) && isAdmin();
     }
   }

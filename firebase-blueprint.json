@@ -72,6 +72,9 @@
         "sessionDates": { "type": "array", "items": { "type": "string", "maxLength": 20 } },
         "courseStatus": { "type": "string", "enum": ["recruiting", "ongoing", "completed"], "maxLength": 30 },
         "instructorPayPerSession": { "type": "number" },
+        "instructorFee": { "type": "number" },
+        "materialCost": { "type": "number" },
+        "sessionPayOverrides": { "type": "object", "description": "Optional per-date class cost overrides keyed by YYYY-MM-DD" },
         "price": { "type": "number" },
         "maxSeats": { "type": "number" },
         "enrolledCount": { "type": "number" },
@@ -87,6 +90,11 @@
         "isVisible": { "type": "boolean" },
         "order": { "type": "number" },
         "fieldVisibility": { "type": "object", "description": "Per-field storefront visibility toggles" },
+        "approvalStatus": { "type": "string", "enum": ["pending_admin", "pending_artisan_confirm", "artisan_confirmed", "approved", "rejected"], "maxLength": 40 },
+        "reviewNote": { "type": "string", "maxLength": 600 },
+        "lastEditedByRole": { "type": "string", "enum": ["artisan", "admin"], "maxLength": 20 },
+        "artisanConfirmedAt": { "type": "string", "maxLength": 40 },
+        "publishedAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -94,9 +102,10 @@
     },
     "Artisan": {
       "title": "Artisan",
-      "description": "Workshop instructor profile with portrait, bio, and visibility control.",
+      "description": "Workshop instructor profile with portrait, bio, approval workflow, and visibility control.",
       "type": "object",
       "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "maxLength": 80 },
         "specialty": { "type": "string", "maxLength": 100 },
         "yearsExperience": { "type": "number" },
@@ -109,6 +118,11 @@
         "isVisible": { "type": "boolean" },
         "order": { "type": "number" },
         "fieldVisibility": { "type": "object", "description": "Per-field storefront visibility toggles" },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"], "maxLength": 30 },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "hasPasscode": { "type": "boolean" },
+        "depositRequiredAmount": { "type": "number" },
+        "depositStatus": { "type": "string", "enum": ["unpaid", "held", "partial_refunded", "refunded"], "maxLength": 30 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -300,12 +314,64 @@
         "attendanceStatus": { "type": "string", "enum": ["present", "leave", "substitute", "cancelled"], "maxLength": 20 },
         "substituteName": { "type": "string", "maxLength": 80 },
         "payAmount": { "type": "number" },
+        "instructorFee": { "type": "number" },
+        "materialCost": { "type": "number" },
         "payStatus": { "type": "string", "enum": ["unpaid", "paid"], "maxLength": 20 },
+        "paidAt": { "type": "string", "maxLength": 30 },
+        "payoutMethod": { "type": "string", "maxLength": 60 },
+        "payoutRef": { "type": "string", "maxLength": 120 },
         "note": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["artisanId", "artisanName", "courseId", "courseTitle", "sessionDate", "monthKey", "startTime", "endTime", "durationText", "attendanceStatus", "substituteName", "payAmount", "payStatus", "note", "createdAt", "updatedAt"]
+    },
+    "ArtisanPasscode": {
+      "title": "ArtisanPasscode",
+      "description": "Hashed Phone+PIN credential lookup document keyed by SHA-256 credentialHash for artisans (no PII; list disabled).",
+      "type": "object",
+      "properties": {
+        "artisanId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["artisanId", "ownerUid", "isActive", "updatedAt"]
+    },
+    "ArtisanIdentity": {
+      "title": "ArtisanIdentity",
+      "description": "Maps signed-in Firebase UID to verified artisan portal session.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "artisanId": { "type": "string", "maxLength": 128 },
+        "credentialHash": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "artisanId", "credentialHash", "createdAt"]
+    },
+    "ArtisanDepositRecord": {
+      "title": "ArtisanDepositRecord",
+      "description": "Tracks instructor security deposit payments received and refunds returned for studio/course accountability.",
+      "type": "object",
+      "properties": {
+        "artisanId": { "type": "string", "maxLength": 128 },
+        "artisanName": { "type": "string", "maxLength": 80 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 120 },
+        "direction": { "type": "string", "enum": ["deposit_in", "deposit_refund"], "maxLength": 30 },
+        "amount": { "type": "number" },
+        "transactionDate": { "type": "string", "maxLength": 20 },
+        "monthKey": { "type": "string", "maxLength": 10 },
+        "method": { "type": "string", "maxLength": 60 },
+        "referenceNo": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["confirmed", "cancelled"], "maxLength": 20 },
+        "note": { "type": "string", "maxLength": 500 },
+        "recordedBy": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["artisanId", "artisanName", "direction", "amount", "transactionDate", "monthKey", "method", "referenceNo", "status", "note", "recordedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -371,7 +437,19 @@
     },
     "/instructor_sessions/{recordId}": {
       "schema": { "$ref": "#/entities/InstructorSessionRecord" },
-      "description": "Stores per-class instructor attendance, leave, salary, and monthly accounting records."
+      "description": "Stores per-class instructor attendance, leave, class cost payout, and monthly accounting records."
+    },
+    "/artisan_passcodes/{credentialHash}": {
+      "schema": { "$ref": "#/entities/ArtisanPasscode" },
+      "description": "Maps SHA-256 Phone+PIN hashes to active artisanId (get-only, no list)."
+    },
+    "/artisan_identities/{uid}": {
+      "schema": { "$ref": "#/entities/ArtisanIdentity" },
+      "description": "Maps verified Firebase UIDs to active artisan portal ownership."
+    },
+    "/artisan_deposits/{recordId}": {
+      "schema": { "$ref": "#/entities/ArtisanDepositRecord" },
+      "description": "Stores instructor deposit payments and refund transaction records."
     }
   }
 }

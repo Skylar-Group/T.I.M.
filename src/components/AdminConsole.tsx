@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  Download,
   Eye,
   EyeOff,
   FileText,
@@ -19,7 +20,9 @@ import {
   Shield,
   Trash2,
   Upload,
+  UserCheck,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { signOut } from 'firebase/auth';
@@ -30,8 +33,11 @@ import {
   SUPER_ADMIN_EMAIL,
 } from '../lib/firebase';
 import {
+  adminSetArtisanPin,
   adminUpsertMember,
   adminVerifyEnrollmentPayment,
+  AtelierBackupPayload,
+  buildAtelierBackupJson,
   changeOwnAdminPin,
   checkAdminPasscodeSyncStatus,
   deleteAdminUser,
@@ -44,6 +50,7 @@ import {
   deleteMember,
   duplicateCourse,
   fetchAllAdminUsers,
+  fetchAllArtisanDeposits,
   fetchAllContactSubmissions,
   fetchAllEnrollments,
   fetchAllMediaAssetsForAdmin,
@@ -56,10 +63,12 @@ import {
   formatDateTime,
   loginAdminWithPhonePin,
   logoutAdminSession,
+  restoreAtelierBackupJson,
   saveAdminUser,
   saveArtisan,
   saveCourse,
   saveGalleryWork,
+  saveInstructorSession,
   seedDatabaseIfEmpty,
   syncAllAdminPasscodes,
   updateContactSubmission,
@@ -69,9 +78,12 @@ import {
   AdminPermissions,
   AdminUser,
   Artisan,
+  ArtisanApprovalStatus,
+  ArtisanDepositRecord,
   CmsRevision,
   ContactSubmission,
   Course,
+  CourseApprovalStatus,
   CourseStatus,
   Enrollment,
   FieldVisibilityMap,
@@ -83,12 +95,18 @@ import {
   PaymentStatus,
   SiteContent,
 } from '../types/atelier';
-import { buildScheduleText, calculateTimeRangeDisplay } from '../utils/scheduleUtils';
+import { resolveCourseSessionCost } from '../utils/costUtils';
+import {
+  buildScheduleText,
+  calculateTimeRangeDisplay,
+  formatDateWithWeekday,
+} from '../utils/scheduleUtils';
 import { AdminAccounting } from './AdminAccounting';
 import { AdminAnalytics } from './AdminAnalytics';
 import { AdminCmsEditor } from './AdminCmsEditor';
 import { CalendarMultiDatePicker } from './CalendarMultiDatePicker';
 import {
+  CleanNumberInput,
   FieldLabelHeader,
   NumberFieldWithVisibility,
   OptionOrCustomField,
@@ -127,11 +145,26 @@ const COURSE_STATUS_LABELS: Record<CourseStatus, string> = {
   completed: '已完結',
 };
 
+const COURSE_APPROVAL_LABELS: Record<CourseApprovalStatus, string> = {
+  pending_admin: '待管理員審批',
+  pending_artisan_confirm: '待職人最後確認',
+  artisan_confirmed: '職人已確認・待上架',
+  approved: '已批核上架',
+  rejected: '已拒絕',
+};
+
+const ARTISAN_APPROVAL_LABELS: Record<ArtisanApprovalStatus, string> = {
+  pending: '待審核職人',
+  approved: '已核准公開',
+  rejected: '已拒絕',
+};
+
 type AdminTab =
   | 'analytics'
   | 'cms'
   | 'media'
   | 'courses'
+  | 'artisans'
   | 'payments'
   | 'accounting'
   | 'members'
@@ -149,6 +182,7 @@ const DEFAULT_PERMS: AdminPermissions = {
   cms: true,
   media: true,
   courses: true,
+  artisans: true,
   members: false,
   payments: false,
   accounting: false,
@@ -161,7 +195,8 @@ const PERMISSION_LABELS: { key: keyof AdminPermissions; label: string }[] = [
   { key: 'analytics', label: '數據分析儀表板' },
   { key: 'cms', label: '全站 CMS 編輯與版本控制' },
   { key: 'media', label: '資料庫圖片媒體庫' },
-  { key: 'courses', label: '課程／職人／藝廊管理' },
+  { key: 'courses', label: '課程與作品藝廊管理' },
+  { key: 'artisans', label: '導師資料管理' },
   { key: 'payments', label: '報名與繳費核對通知' },
   { key: 'accounting', label: '會計結算與導師課酬記錄' },
   { key: 'members', label: '會員資料管理' },
@@ -211,19 +246,33 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [submissions, setSubmissions] = useState<ContactSubmission[]>([]);
   const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
   const [instructorSessions, setInstructorSessions] = useState<InstructorSessionRecord[]>([]);
+  const [artisanDeposits, setArtisanDeposits] = useState<ArtisanDepositRecord[]>([]);
 
   // Sub-modals & forms
-  const [catalogSubTab, setCatalogSubTab] = useState<'courses' | 'artisans' | 'gallery'>('courses');
+  const [catalogSubTab, setCatalogSubTab] = useState<'courses' | 'gallery'>('courses');
   const [editingCourse, setEditingCourse] = useState<Partial<Course> | null>(null);
+  const [requireArtisanConfirmAfterEdit, setRequireArtisanConfirmAfterEdit] = useState(true);
   const [editingArtisan, setEditingArtisan] = useState<Partial<Artisan> | null>(null);
+  const [artisanNewPin, setArtisanNewPin] = useState('');
+  const [artisanPinError, setArtisanPinError] = useState('');
   const [editingGallery, setEditingGallery] = useState<Partial<GalleryWork> | null>(null);
 
-  // Course Filters
+  // Course & Artisan Filters + Backup
+  const [courseApprovalFilter, setCourseApprovalFilter] = useState<'all' | CourseApprovalStatus>('all');
   const [courseStatusFilter, setCourseStatusFilter] = useState<string>('all');
   const [courseArtisanFilter, setCourseArtisanFilter] = useState<string>('all');
   const [courseLevelFilter, setCourseLevelFilter] = useState<string>('all');
   const [courseSearch, setCourseSearch] = useState<string>('');
+  const [artisanApprovalFilter, setArtisanApprovalFilter] = useState<'all' | ArtisanApprovalStatus>('all');
+  const [artisanSearch, setArtisanSearch] = useState<string>('');
+  const [selectedArtisanId, setSelectedArtisanId] = useState<string>('');
+  const [artisanLedgerMonth, setArtisanLedgerMonth] = useState<string>('all');
+  const [togglingSessionId, setTogglingSessionId] = useState<string>('');
+  const [confirmDeleteArtisanId, setConfirmDeleteArtisanId] = useState<string>('');
   const [accountingArtisanFilter, setAccountingArtisanFilter] = useState<string>('all');
+  const backupFileRef = useRef<HTMLInputElement>(null);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [backupNotice, setBackupNotice] = useState('');
 
   const [editingMember, setEditingMember] = useState<{
     id?: string;
@@ -276,13 +325,16 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     if (key === 'accounting') {
       return Boolean(activeAdmin.permissions?.accounting ?? activeAdmin.permissions?.payments);
     }
+    if (key === 'artisans') {
+      return Boolean(activeAdmin.permissions?.artisans ?? activeAdmin.permissions?.courses);
+    }
     return Boolean(activeAdmin.permissions?.[key]);
   };
 
   const loadAllAdminData = async () => {
     setLoadingAll(true);
     try {
-      const [revs, media, crs, arts, gal, mems, enrs, subs, admins, sessions] = await Promise.all([
+      const [revs, media, crs, arts, gal, mems, enrs, subs, admins, sessions, deps] = await Promise.all([
         fetchCmsRevisions(),
         fetchAllMediaAssetsForAdmin(),
         fetchCourses(),
@@ -293,6 +345,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         fetchAllContactSubmissions(),
         fetchAllAdminUsers(),
         fetchInstructorSessions(),
+        fetchAllArtisanDeposits(),
       ]);
       setRevisions(revs);
       setMediaAssets(media);
@@ -304,6 +357,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       setSubmissions(subs);
       setAdminUsers(admins);
       setInstructorSessions(sessions);
+      setArtisanDeposits(deps);
     } catch (err) {
       console.error('Failed to load admin datasets:', err);
     } finally {
@@ -321,6 +375,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         'payments',
         'accounting',
         'courses',
+        'artisans',
         'members',
         'forms',
         'media',
@@ -558,7 +613,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     { key: 'analytics', label: '數據分析儀表板', icon: <BarChart3 className="w-4 h-4" /> },
     { key: 'cms', label: '全站畫面 CMS', icon: <Layers className="w-4 h-4" /> },
     { key: 'media', label: '圖片媒體庫', icon: <ImageIcon className="w-4 h-4" /> },
-    { key: 'courses', label: '課程／職人／藝廊', icon: <BookOpen className="w-4 h-4" /> },
+    { key: 'courses', label: '課程與作品藝廊', icon: <BookOpen className="w-4 h-4" /> },
+    { key: 'artisans', label: '導師資料管理', icon: <UserCheck className="w-4 h-4" /> },
     { key: 'payments', label: '報名與繳費核對', icon: <CreditCard className="w-4 h-4" /> },
     { key: 'accounting', label: '會計結算與導師課酬', icon: <Calculator className="w-4 h-4" /> },
     { key: 'members', label: '會員資料管理', icon: <Users className="w-4 h-4" /> },
@@ -568,8 +624,16 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
   const allowedNavButtons = navButtons.filter((b) => hasPermission(b.key));
 
+  const getCourseApprovalStatus = (c: Partial<Course>): CourseApprovalStatus =>
+    (c.approvalStatus as CourseApprovalStatus) || (c.isVisible ? 'approved' : 'pending_admin');
+
+  const getArtisanApprovalStatus = (a: Partial<Artisan>): ArtisanApprovalStatus =>
+    (a.approvalStatus as ArtisanApprovalStatus) || 'approved';
+
   const filteredCoursesForAdmin = courses.filter((c) => {
     const status = c.courseStatus || 'recruiting';
+    const approval = getCourseApprovalStatus(c);
+    if (courseApprovalFilter !== 'all' && approval !== courseApprovalFilter) return false;
     if (courseStatusFilter !== 'all' && status !== courseStatusFilter) return false;
     if (courseArtisanFilter !== 'all' && c.artisanName !== courseArtisanFilter) return false;
     if (courseLevelFilter !== 'all' && c.level !== courseLevelFilter) return false;
@@ -585,6 +649,127 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     }
     return true;
   });
+
+  const filteredArtisansForAdmin = artisans.filter((a) => {
+    const approval = getArtisanApprovalStatus(a);
+    if (artisanApprovalFilter !== 'all' && approval !== artisanApprovalFilter) return false;
+    if (artisanSearch.trim()) {
+      const q = artisanSearch.trim().toLowerCase();
+      if (
+        !a.name.toLowerCase().includes(q) &&
+        !(a.phone || '').toLowerCase().includes(q) &&
+        !(a.specialty || '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const handleExportJsonBackup = () => {
+    const payload = buildAtelierBackupJson({
+      artisans,
+      courses,
+      instructorSessions,
+      artisanDeposits,
+    });
+    const jsonStr = JSON.stringify(payload, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `工坊雲端資料庫備份_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setBackupNotice('已匯出完整 JSON 備份檔案（含職人、課程審批、支薪與按金出入記錄）。');
+  };
+
+  const handleExportCatalogCsv = () => {
+    const rows: string[][] = [
+      [
+        '類型',
+        'ID',
+        '名稱/標題',
+        '授課職人',
+        '審批狀態',
+        '上架狀態',
+        '對外學費(HK$)',
+        '導師薪酬(HK$)',
+        '原材料成本(HK$)',
+        '每堂課堂總成本(HK$)',
+        '名額',
+        '時段',
+        '備註',
+      ],
+    ];
+    courses.forEach((c) => {
+      const cost = resolveCourseSessionCost(c);
+      rows.push([
+        '課程',
+        c.id,
+        c.title,
+        c.artisanName,
+        COURSE_APPROVAL_LABELS[getCourseApprovalStatus(c)],
+        c.isVisible ? '公開上架' : '隱藏/未上架',
+        String(c.price),
+        String(cost.instructorFee),
+        String(cost.materialCost),
+        String(cost.total),
+        String(c.maxSeats),
+        c.duration,
+        c.reviewNote || '',
+      ]);
+    });
+    artisans.forEach((a) => {
+      rows.push([
+        '職人',
+        a.id,
+        a.name,
+        a.specialty,
+        ARTISAN_APPROVAL_LABELS[getArtisanApprovalStatus(a)],
+        a.isVisible ? '公開顯示' : '隱藏',
+        '-',
+        String(a.defaultSessionPay ?? 0),
+        '0',
+        String(a.defaultSessionPay ?? 0),
+        '-',
+        `資歷${a.yearsExperience}年`,
+        a.reviewNote || '',
+      ]);
+    });
+    const csvContent =
+      '\uFEFF' +
+      rows.map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `課程與職人清單匯出_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJsonBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setRestoringBackup(true);
+    setBackupNotice('');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as AtelierBackupPayload;
+      const res = await restoreAtelierBackupJson(parsed);
+      await loadAllAdminData();
+      await onCatalogRefresh();
+      setBackupNotice(
+        `備份還原完成：職人 ${res.artisansCount} 筆、課程 ${res.coursesCount} 筆、支薪課堂 ${res.sessionsCount} 筆、按金記錄 ${res.depositsCount} 筆。`
+      );
+    } catch (err) {
+      setBackupNotice(`還原失敗：${err instanceof Error ? err.message : '備份檔案格式不正確'}`);
+    } finally {
+      setRestoringBackup(false);
+      if (backupFileRef.current) backupFileRef.current.value = '';
+    }
+  };
 
   const filteredEnrollments =
     paymentFilter === 'all'
@@ -772,19 +957,63 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h2 className="text-2xl font-serif text-[#1b1c1c]">課程、職人與作品藝廊管理</h2>
+                <h2 className="text-2xl font-serif text-[#1b1c1c]">課程與作品藝廊管理</h2>
                 <p className="text-sm text-[#51443d]">
-                  支援所有項目的新增、修改、刪除、電腦圖片上傳以及前台可視化（顯示／隱藏）設定。
+                  整合職人開班申請雙向審核、課堂成本／對外學費分權設定、作品藝廊管理與 JSON/CSV 完整雲端備份還原。
                 </p>
               </div>
 
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={backupFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => void handleImportJsonBackup(e)}
+                  className="hidden"
+                />
+                {hasPermission('artisans') && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('artisans')}
+                    className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-lg border border-[#e0d8d3] bg-white text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/50 cursor-pointer"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    前往導師資料管理
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleExportJsonBackup}
+                  className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-lg border border-[#e0d8d3] bg-white text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  匯出完整備份 (JSON)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportCatalogCsv}
+                  className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-lg border border-[#e0d8d3] bg-white text-xs font-medium text-[#51443d] hover:bg-[#e8ded8]/50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  匯出 CSV
+                </button>
+                <button
+                  type="button"
+                  disabled={restoringBackup}
+                  onClick={() => backupFileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-lg border border-[#e0d8d3] bg-[#fcf9f8] text-xs font-medium text-[#73594c] hover:bg-[#e8ded8]/50 cursor-pointer disabled:opacity-50"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {restoringBackup ? '還原中...' : '還原 JSON 備份'}
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     if (catalogSubTab === 'courses') {
                       const defaultArt = artisans[0];
                       const defaultTime = calculateTimeRangeDisplay('14:00', '17:00');
+                      const basePay = defaultArt?.defaultSessionPay ?? 1000;
+                      setRequireArtisanConfirmAfterEdit(true);
                       setEditingCourse({
                         title: '',
                         category: '陶藝拉坯',
@@ -795,7 +1024,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         totalSessions: 1,
                         sessionDates: [],
                         courseStatus: 'recruiting',
-                        instructorPayPerSession: defaultArt?.defaultSessionPay ?? 1000,
+                        instructorFee: basePay,
+                        materialCost: 0,
+                        instructorPayPerSession: basePay,
+                        sessionPayOverrides: {},
                         price: 680,
                         maxSeats: 6,
                         enrolledCount: 0,
@@ -814,21 +1046,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         artisanId: defaultArt?.id || '',
                         artisanName: defaultArt?.name || '',
                         isVisible: true,
+                        approvalStatus: 'approved',
+                        reviewNote: '',
+                        lastEditedByRole: 'admin',
                         order: courses.length + 1,
-                      });
-                    } else if (catalogSubTab === 'artisans') {
-                      setEditingArtisan({
-                        name: '',
-                        specialty: '',
-                        yearsExperience: 5,
-                        phone: '',
-                        defaultSessionPay: 1000,
-                        quote: '',
-                        bio: '',
-                        avatarUrl: '',
-                        imageVisible: true,
-                        isVisible: true,
-                        order: artisans.length + 1,
                       });
                     } else {
                       setEditingGallery({
@@ -847,20 +1068,37 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   className="inline-flex items-center gap-1.5 px-5 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  新增
-                  {catalogSubTab === 'courses'
-                    ? '體驗課程'
-                    : catalogSubTab === 'artisans'
-                    ? '駐店職人'
-                    : '藝廊作品'}
+                  新增{catalogSubTab === 'courses' ? '體驗課程' : '藝廊作品'}
                 </button>
               </div>
             </div>
 
-            <div className="flex gap-2">
+            {backupNotice && (
+              <div className="bg-[#e8ded8]/60 border border-[#8c5e43]/40 rounded-lg px-4 py-2.5 text-xs text-[#70472d]">
+                {backupNotice}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
               {[
-                { k: 'courses', l: `體驗課程 (${courses.length})` },
-                { k: 'artisans', l: `駐店職人 (${artisans.length})` },
+                {
+                  k: 'courses',
+                  l: `體驗課程 (${courses.length})${
+                    courses.filter(
+                      (x) =>
+                        getCourseApprovalStatus(x) === 'pending_admin' ||
+                        getCourseApprovalStatus(x) === 'artisan_confirmed'
+                    ).length > 0
+                      ? ` · ${
+                          courses.filter(
+                            (x) =>
+                              getCourseApprovalStatus(x) === 'pending_admin' ||
+                              getCourseApprovalStatus(x) === 'artisan_confirmed'
+                          ).length
+                        } 待處理`
+                      : ''
+                  }`,
+                },
                 { k: 'gallery', l: `作品藝廊 (${galleryWorks.length})` },
               ].map((s) => (
                 <button
@@ -880,8 +1118,50 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
             {catalogSubTab === 'courses' && (
               <div className="space-y-5">
-                {/* Multi-Dimension Course Filters */}
+                {/* Multi-Dimension Course Filters + Approval Workflow Chips */}
                 <div className="bg-white border border-[#e0d8d3] rounded-lg p-4 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-[#e0d8d3]">
+                    <span className="text-xs font-medium text-[#51443d] mr-1">審批進度：</span>
+                    {(
+                      [
+                        { k: 'all', l: `全部 (${courses.length})` },
+                        {
+                          k: 'pending_admin',
+                          l: `待批核課程 (${courses.filter((x) => getCourseApprovalStatus(x) === 'pending_admin').length})`,
+                        },
+                        {
+                          k: 'pending_artisan_confirm',
+                          l: `待職人最後確認 (${courses.filter((x) => getCourseApprovalStatus(x) === 'pending_artisan_confirm').length})`,
+                        },
+                        {
+                          k: 'artisan_confirmed',
+                          l: `職人已確認待上架 (${courses.filter((x) => getCourseApprovalStatus(x) === 'artisan_confirmed').length})`,
+                        },
+                        {
+                          k: 'approved',
+                          l: `已批核上架 (${courses.filter((x) => getCourseApprovalStatus(x) === 'approved').length})`,
+                        },
+                        {
+                          k: 'rejected',
+                          l: `已拒絕 (${courses.filter((x) => getCourseApprovalStatus(x) === 'rejected').length})`,
+                        },
+                      ] as Array<{ k: 'all' | CourseApprovalStatus; l: string }>
+                    ).map((ap) => (
+                      <button
+                        key={ap.k}
+                        type="button"
+                        onClick={() => setCourseApprovalFilter(ap.k)}
+                        className={`px-3.5 h-8 rounded-full text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          courseApprovalFilter === ap.k
+                            ? 'bg-[#8c5e43] text-white'
+                            : 'bg-[#fcf9f8] border border-[#e0d8d3] text-[#73594c] hover:bg-[#e8ded8]/60'
+                        }`}
+                      >
+                        {ap.l}
+                      </button>
+                    ))}
+                  </div>
+
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-medium text-[#51443d] mr-1">開課狀態：</span>
                     {[
@@ -966,191 +1246,208 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
                 {filteredCoursesForAdmin.length === 0 ? (
                   <div className="bg-white border border-[#e0d8d3] rounded-lg p-10 text-center text-sm text-[#51443d]">
-                    無符合目前篩選條件的體驗課程，可調整狀態、授課職人或難度條件。
+                    無符合目前篩選條件的體驗課程，可調整審批進度、開課狀態、授課職人或難度條件。
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                     {filteredCoursesForAdmin.map((c) => {
                       const statusKey = (c.courseStatus || 'recruiting') as CourseStatus;
+                      const approvalKey = getCourseApprovalStatus(c);
                       const dateCount = c.sessionDates?.length || c.totalSessions || 1;
                       return (
                         <div
                           key={c.id}
-                          className="bg-white border border-[#e0d8d3] rounded-lg p-5 flex gap-4 justify-between"
+                          className={`bg-white rounded-lg p-5 flex flex-col justify-between gap-3 border ${
+                            approvalKey === 'artisan_confirmed'
+                              ? 'border-[#8c5e43] ring-1 ring-[#8c5e43]/25'
+                              : approvalKey === 'pending_admin'
+                              ? 'border-[#b0704c]'
+                              : 'border-[#e0d8d3]'
+                          }`}
                         >
-                          <div className="flex gap-4 min-w-0">
-                            <div className="w-24 h-24 rounded-lg overflow-hidden border border-[#e0d8d3] shrink-0 bg-[#fcf9f8] flex items-center justify-center">
-                              <MediaImage src={c.imageUrl} alt={c.title} className="w-full h-full object-contain" />
-                            </div>
-                            <div className="min-w-0 space-y-1">
-                              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                                <span
-                                  className={`font-medium ${
-                                    statusKey === 'recruiting'
-                                      ? 'text-[#70472d]'
-                                      : statusKey === 'ongoing'
-                                      ? 'text-[#b0704c]'
-                                      : 'text-[#51443d]/70'
-                                  }`}
-                                >
-                                  {COURSE_STATUS_LABELS[statusKey]}
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-[#73594c]">{c.category}</span>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-[#73594c]">{c.level}</span>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-[#51443d]">{c.isVisible ? '前台顯示中' : '已隱藏'}</span>
+                          <div className="flex gap-4 justify-between">
+                            <div className="flex gap-4 min-w-0">
+                              <div className="w-24 h-24 rounded-lg overflow-hidden border border-[#e0d8d3] shrink-0 bg-[#fcf9f8] flex items-center justify-center">
+                                <MediaImage src={c.imageUrl} alt={c.title} className="w-full h-full object-contain" />
                               </div>
-                              <h3 className="text-base font-serif text-[#1b1c1c] truncate">{c.title}</h3>
-                              <p className="text-xs text-[#51443d] tabular-nums">
-                                HK$ {c.price.toLocaleString()} · 名額 {c.maxSeats} 人 · {c.duration}
-                              </p>
-                              <p className="text-xs text-[#73594c] truncate tabular-nums">
-                                導師：{c.artisanName || '未指派'} · 共 {dateCount} 堂
-                                {c.sessionDates && c.sessionDates.length > 0
-                                  ? `（${c.sessionDates.slice(0, 3).map((d) => d.slice(5).replace('-', '/')).join('、')}${
-                                      c.sessionDates.length > 3 ? '…' : ''
-                                    }）`
-                                  : ''}
-                              </p>
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                      approvalKey === 'approved'
+                                        ? 'bg-[#8c5e43] text-white'
+                                        : approvalKey === 'artisan_confirmed'
+                                        ? 'bg-[#e8ded8] text-[#70472d]'
+                                        : approvalKey === 'rejected'
+                                        ? 'bg-[#ffdad6] text-[#93000a]'
+                                        : 'bg-[#f6f3f2] text-[#b0704c] border border-[#e0d8d3]'
+                                    }`}
+                                  >
+                                    {COURSE_APPROVAL_LABELS[approvalKey]}
+                                  </span>
+                                  <span className="text-[#73594c]">
+                                    {COURSE_STATUS_LABELS[statusKey]}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-[#51443d]">
+                                    {c.isVisible ? '前台顯示中' : '未上架'}
+                                  </span>
+                                </div>
+                                <h3 className="text-base font-serif text-[#1b1c1c] truncate">{c.title}</h3>
+                                {(() => {
+                                  const cost = resolveCourseSessionCost(c);
+                                  const overrideCount = Object.keys(c.sessionPayOverrides || {}).length;
+                                  return (
+                                    <>
+                                      <p className="text-xs text-[#51443d] tabular-nums">
+                                        對外學費 HK$ {c.price.toLocaleString()} · 每堂成本 HK${' '}
+                                        {cost.total.toLocaleString()}
+                                        {cost.hasSplit
+                                          ? `（導師 HK$ ${cost.instructorFee.toLocaleString()} + 材料 HK$ ${cost.materialCost.toLocaleString()}）`
+                                          : ''}
+                                        {' · '}名額 {c.maxSeats} 人
+                                      </p>
+                                      {overrideCount > 0 && (
+                                        <p className="text-[11px] text-[#70472d] tabular-nums">
+                                          含 {overrideCount} 堂依日期獨立定價
+                                        </p>
+                                      )}
+                                    </>
+                                  );
+                                })()}
+                                <p className="text-xs text-[#73594c] truncate tabular-nums">
+                                  導師：{c.artisanName || '未指派'} · 共 {dateCount} 堂 · {c.duration}
+                                </p>
+                                {c.reviewNote && (
+                                  <p className="text-[11px] text-[#70472d] truncate">
+                                    審批備註：{c.reviewNote}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex flex-col gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRequireArtisanConfirmAfterEdit(true);
+                                  setEditingCourse(c);
+                                }}
+                                className="px-3 h-7 rounded-lg border border-[#e0d8d3] text-xs font-medium text-[#73594c] hover:bg-[#e8ded8]/50 cursor-pointer"
+                              >
+                                {approvalKey === 'pending_admin' || approvalKey === 'artisan_confirmed'
+                                  ? '審核 / 編輯'
+                                  : '編輯'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await duplicateCourse(c, courses.length);
+                                  setCourses(await fetchCourses());
+                                  await onCatalogRefresh();
+                                }}
+                                className="inline-flex items-center justify-center gap-1 px-3 h-7 rounded-lg border border-[#e0d8d3] text-xs text-[#70472d] hover:bg-[#fcf9f8] cursor-pointer"
+                                title="複製此課程建立新複本"
+                              >
+                                <Copy className="w-3 h-3" />
+                                複製
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await saveCourse({
+                                    ...c,
+                                    isVisible: !c.isVisible,
+                                    approvalStatus: !c.isVisible ? 'approved' : c.approvalStatus,
+                                  });
+                                  setCourses(await fetchCourses());
+                                  await onCatalogRefresh();
+                                }}
+                                className="px-3 h-7 rounded-lg border border-[#e0d8d3] text-xs text-[#51443d] hover:bg-[#f6f3f2] cursor-pointer"
+                              >
+                                {c.isVisible ? '下架隱藏' : '顯示'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await deleteCourse(c.id);
+                                  setCourses(await fetchCourses());
+                                  await onCatalogRefresh();
+                                }}
+                                className="px-3 h-7 rounded-lg text-xs text-[#ba1a1a] hover:bg-[#ffdad6]/40 cursor-pointer"
+                              >
+                                刪除
+                              </button>
                             </div>
                           </div>
-                          <div className="flex flex-col gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setEditingCourse(c)}
-                              className="px-3 h-7 rounded-lg border border-[#e0d8d3] text-xs font-medium text-[#73594c] hover:bg-[#e8ded8]/50 cursor-pointer"
-                            >
-                              編輯
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await duplicateCourse(c, courses.length);
-                                setCourses(await fetchCourses());
-                                await onCatalogRefresh();
-                              }}
-                              className="inline-flex items-center justify-center gap-1 px-3 h-7 rounded-lg border border-[#e0d8d3] text-xs text-[#70472d] hover:bg-[#fcf9f8] cursor-pointer"
-                              title="複製此課程建立新複本"
-                            >
-                              <Copy className="w-3 h-3" />
-                              複製
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await saveCourse({ ...c, isVisible: !c.isVisible });
-                                setCourses(await fetchCourses());
-                                await onCatalogRefresh();
-                              }}
-                              className="px-3 h-7 rounded-lg border border-[#e0d8d3] text-xs text-[#51443d] hover:bg-[#f6f3f2] cursor-pointer"
-                            >
-                              {c.isVisible ? '隱藏' : '顯示'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await deleteCourse(c.id);
-                                setCourses(await fetchCourses());
-                                await onCatalogRefresh();
-                              }}
-                              className="px-3 h-7 rounded-lg text-xs text-[#ba1a1a] hover:bg-[#ffdad6]/40 cursor-pointer"
-                            >
-                              刪除
-                            </button>
-                          </div>
+
+                          {/* Quick Workflow Actions Bar */}
+                          {(approvalKey === 'pending_admin' || approvalKey === 'artisan_confirmed') && (
+                            <div className="pt-2.5 border-t border-[#e0d8d3] flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span className="text-[#70472d]">
+                                {approvalKey === 'artisan_confirmed'
+                                  ? '職人已確認時間、日子與成本，請設定對外學費並正式上架：'
+                                  : '職人新申請／修改待審核：'}
+                              </span>
+                              <div className="flex flex-wrap gap-2">
+                                {approvalKey === 'pending_admin' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await saveCourse({
+                                          ...c,
+                                          approvalStatus: 'pending_artisan_confirm',
+                                          isVisible: false,
+                                          lastEditedByRole: 'admin',
+                                          reviewNote:
+                                            c.reviewNote || '管理員已批核方案，請職人最後確認時間、日子、課堂成本及內容。',
+                                        });
+                                        setCourses(await fetchCourses());
+                                        await onCatalogRefresh();
+                                      }}
+                                      className="px-3 h-7 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
+                                    >
+                                      批核並送交職人最後確認
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await saveCourse({
+                                          ...c,
+                                          approvalStatus: 'rejected',
+                                          isVisible: false,
+                                          lastEditedByRole: 'admin',
+                                          reviewNote: c.reviewNote || '管理員暫未批核此申請，請修正後重新提交。',
+                                        });
+                                        setCourses(await fetchCourses());
+                                        await onCatalogRefresh();
+                                      }}
+                                      className="px-3 h-7 rounded-lg border border-[#ba1a1a]/40 text-xs text-[#ba1a1a] hover:bg-[#ffdad6]/40 cursor-pointer"
+                                    >
+                                      拒絕申請
+                                    </button>
+                                  </>
+                                )}
+                                {approvalKey === 'artisan_confirmed' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRequireArtisanConfirmAfterEdit(false);
+                                      setEditingCourse(c);
+                                    }}
+                                    className="px-3 h-7 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
+                                  >
+                                    立即設價並正式上架公開
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
                   </div>
                 )}
-              </div>
-            )}
-
-            {catalogSubTab === 'artisans' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                {artisans.map((a) => {
-                  const linkedCourses = courses.filter(
-                    (c) => c.artisanId === a.id || c.artisanName === a.name
-                  );
-                  const artSessions = instructorSessions.filter(
-                    (s) => s.artisanId === a.id || s.artisanName === a.name
-                  );
-                  const leaveCount = artSessions.filter((s) => s.attendanceStatus === 'leave').length;
-                  const totalPay = artSessions
-                    .filter((s) => s.attendanceStatus !== 'cancelled')
-                    .reduce((acc, s) => acc + (s.payAmount || 0), 0);
-
-                  return (
-                    <div
-                      key={a.id}
-                      className="bg-white border border-[#e0d8d3] rounded-lg p-5 flex flex-col justify-between gap-4"
-                    >
-                      <div className="flex gap-4 justify-between">
-                        <div className="flex gap-4 min-w-0">
-                          <div className="w-20 h-20 rounded-lg overflow-hidden border border-[#e0d8d3] shrink-0 bg-[#fcf9f8] flex items-center justify-center">
-                            <MediaImage src={a.avatarUrl} alt={a.name} className="w-full h-full object-contain" />
-                          </div>
-                          <div className="min-w-0 space-y-1">
-                            <p className="text-xs text-[#73594c]">
-                              {a.isVisible ? '顯示中' : '已隱藏'} · 資歷 {a.yearsExperience} 年
-                              {a.phone ? ` · ${a.phone}` : ''}
-                            </p>
-                            <h3 className="text-base font-serif text-[#1b1c1c]">{a.name}</h3>
-                            <p className="text-xs text-[#51443d] truncate">{a.specialty}</p>
-                            <p className="text-xs text-[#70472d] tabular-nums">
-                              每堂預設課酬 HK$ {(a.defaultSessionPay ?? 0).toLocaleString()} · 已登錄{' '}
-                              {artSessions.length} 堂（請假 {leaveCount}）· 累計 HK$ {totalPay.toLocaleString()}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="flex flex-col gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setEditingArtisan(a)}
-                            className="px-3 h-8 rounded-lg border border-[#e0d8d3] text-xs text-[#73594c] cursor-pointer"
-                          >
-                            編輯
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await deleteArtisan(a.id);
-                              setArtisans(await fetchArtisans());
-                              await onCatalogRefresh();
-                            }}
-                            className="px-3 h-8 rounded-lg text-xs text-[#ba1a1a] cursor-pointer"
-                          >
-                            刪除
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="pt-3 border-t border-[#e0d8d3] flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="text-[#51443d] min-w-0">
-                          <span className="text-[#73594c]">授課關聯課程（{linkedCourses.length}）：</span>
-                          {linkedCourses.length > 0 ? (
-                            <span>{linkedCourses.map((c) => c.title).join('、')}</span>
-                          ) : (
-                            <span className="text-[#73594c]">尚未關聯任何課程</span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAccountingArtisanFilter(a.name);
-                            setTab('accounting');
-                          }}
-                          className="inline-flex items-center gap-1 px-3 h-7 rounded-lg bg-[#fcf9f8] border border-[#e0d8d3] text-[#70472d] font-medium hover:bg-[#e8ded8]/60 cursor-pointer shrink-0"
-                        >
-                          <Calendar className="w-3 h-3" />
-                          管理課堂與薪金記錄
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
               </div>
             )}
 
@@ -1352,10 +1649,843 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             artisans={artisans}
             enrollments={enrollments}
             instructorSessions={instructorSessions}
+            artisanDeposits={artisanDeposits}
+            adminName={activeAdmin.name}
             initialArtisanFilter={accountingArtisanFilter}
             onSessionsRefresh={async () => setInstructorSessions(await fetchInstructorSessions())}
+            onDepositsRefresh={async () => setArtisanDeposits(await fetchAllArtisanDeposits())}
           />
         )}
+
+        {tab === 'artisans' && hasPermission('artisans') && (() => {
+          const activeArtisan =
+            filteredArtisansForAdmin.find((a) => a.id === selectedArtisanId) ||
+            filteredArtisansForAdmin[0] ||
+            null;
+
+          const activeLinkedCourses = activeArtisan
+            ? courses.filter(
+                (c) => c.artisanId === activeArtisan.id || c.artisanName === activeArtisan.name
+              )
+            : [];
+          const activeAllSessions = activeArtisan
+            ? instructorSessions.filter(
+                (s) => s.artisanId === activeArtisan.id || s.artisanName === activeArtisan.name
+              )
+            : [];
+          const activeAllDeposits = activeArtisan
+            ? artisanDeposits.filter(
+                (d) => d.artisanId === activeArtisan.id || d.artisanName === activeArtisan.name
+              )
+            : [];
+
+          const ledgerMonthOptions = Array.from(
+            new Set([
+              ...activeAllSessions.map((s) => s.monthKey),
+              ...activeAllDeposits.map((d) => d.monthKey),
+            ].filter(Boolean))
+          ).sort((a, b) => b.localeCompare(a));
+
+          const ledgerSessions =
+            artisanLedgerMonth === 'all'
+              ? activeAllSessions
+              : activeAllSessions.filter((s) => s.monthKey === artisanLedgerMonth);
+          const ledgerDeposits =
+            artisanLedgerMonth === 'all'
+              ? activeAllDeposits
+              : activeAllDeposits.filter((d) => d.monthKey === artisanLedgerMonth);
+
+          const billableSessions = ledgerSessions.filter((s) => s.attendanceStatus !== 'cancelled');
+          const ledgerTotalShouldPay = billableSessions.reduce((sum, s) => sum + (s.payAmount || 0), 0);
+          const ledgerInstructorFeeSum = billableSessions.reduce(
+            (sum, s) => sum + (s.instructorFee ?? s.payAmount ?? 0),
+            0
+          );
+          const ledgerMaterialCostSum = billableSessions.reduce(
+            (sum, s) => sum + (s.materialCost ?? 0),
+            0
+          );
+          const ledgerPaidSum = billableSessions
+            .filter((s) => s.payStatus === 'paid')
+            .reduce((sum, s) => sum + (s.payAmount || 0), 0);
+          const ledgerUnpaidSum = ledgerTotalShouldPay - ledgerPaidSum;
+
+          const confirmedLedgerDeposits = ledgerDeposits.filter((d) => d.status === 'confirmed');
+          const heldDepositNet =
+            confirmedLedgerDeposits
+              .filter((d) => d.direction === 'deposit_in')
+              .reduce((sum, d) => sum + (d.amount || 0), 0) -
+            confirmedLedgerDeposits
+              .filter((d) => d.direction === 'deposit_refund')
+              .reduce((sum, d) => sum + (d.amount || 0), 0);
+
+          const ATTENDANCE_LABELS: Record<InstructorSessionRecord['attendanceStatus'], string> = {
+            present: '正常授課',
+            leave: '導師請假',
+            substitute: '安排代課',
+            cancelled: '課堂取消',
+          };
+
+          return (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-2xl font-serif text-[#1b1c1c]">導師資料管理</h2>
+                  <p className="text-sm text-[#51443d]">
+                    獨立管理駐店及合作導師檔案與資格審批，並於右側一目了然檢視該導師授課的所有課堂薪酬明細及會計結算資訊。
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArtisanNewPin('');
+                      setArtisanPinError('');
+                      setEditingArtisan({
+                        name: '',
+                        specialty: '',
+                        yearsExperience: 5,
+                        phone: '',
+                        defaultSessionPay: 1000,
+                        depositRequiredAmount: 2000,
+                        depositStatus: 'unpaid',
+                        approvalStatus: 'approved',
+                        reviewNote: '',
+                        quote: '',
+                        bio: '',
+                        avatarUrl: '',
+                        imageVisible: true,
+                        isVisible: true,
+                        order: artisans.length + 1,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-5 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    新增駐店導師
+                  </button>
+                </div>
+              </div>
+
+              {/* Search & Approval Filter Bar */}
+              <div className="bg-white border border-[#e0d8d3] rounded-lg p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-[#51443d] mr-1">導師審核狀態：</span>
+                  {(
+                    [
+                      { k: 'all', l: `全部 (${artisans.length})` },
+                      {
+                        k: 'pending',
+                        l: `待審核導師 (${artisans.filter((x) => getArtisanApprovalStatus(x) === 'pending').length})`,
+                      },
+                      {
+                        k: 'approved',
+                        l: `已核准公開 (${artisans.filter((x) => getArtisanApprovalStatus(x) === 'approved').length})`,
+                      },
+                      {
+                        k: 'rejected',
+                        l: `已拒絕 (${artisans.filter((x) => getArtisanApprovalStatus(x) === 'rejected').length})`,
+                      },
+                    ] as Array<{ k: 'all' | ArtisanApprovalStatus; l: string }>
+                  ).map((st) => (
+                    <button
+                      key={st.k}
+                      type="button"
+                      onClick={() => setArtisanApprovalFilter(st.k)}
+                      className={`px-3.5 h-8 rounded-full text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        artisanApprovalFilter === st.k
+                          ? 'bg-[#8c5e43] text-white'
+                          : 'bg-[#fcf9f8] border border-[#e0d8d3] text-[#73594c] hover:bg-[#e8ded8]/60'
+                      }`}
+                    >
+                      {st.l}
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  type="text"
+                  value={artisanSearch}
+                  onChange={(e) => setArtisanSearch(e.target.value)}
+                  placeholder="搜尋導師姓名、電話或工藝專長..."
+                  className="w-full md:w-72 h-9 px-3.5 rounded-lg bg-[#fcf9f8] border border-[#e0d8d3] text-xs text-[#1b1c1c] focus:outline-none focus:border-[#8c5e43]"
+                />
+              </div>
+
+              {filteredArtisansForAdmin.length === 0 ? (
+                <div className="bg-white border border-[#e0d8d3] rounded-lg p-12 text-center text-sm text-[#51443d]">
+                  尚無符合條件的導師資料，可調整上方狀態篩選或新增導師。
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                  {/* Left Roster */}
+                  <div className="lg:col-span-4 space-y-2.5">
+                    {filteredArtisansForAdmin.map((a) => {
+                      const isSelected = activeArtisan?.id === a.id;
+                      const artApproval = getArtisanApprovalStatus(a);
+                      const linkedCount = courses.filter(
+                        (c) => c.artisanId === a.id || c.artisanName === a.name
+                      ).length;
+                      const artSessions = instructorSessions.filter(
+                        (s) =>
+                          s.attendanceStatus !== 'cancelled' &&
+                          (s.artisanId === a.id || s.artisanName === a.name)
+                      );
+                      const unpaidHKD = artSessions
+                        .filter((s) => s.payStatus !== 'paid')
+                        .reduce((sum, s) => sum + (s.payAmount || 0), 0);
+                      const artDeps = artisanDeposits.filter(
+                        (d) =>
+                          d.status === 'confirmed' &&
+                          (d.artisanId === a.id || d.artisanName === a.name)
+                      );
+                      const heldDep =
+                        artDeps
+                          .filter((d) => d.direction === 'deposit_in')
+                          .reduce((sum, d) => sum + (d.amount || 0), 0) -
+                        artDeps
+                          .filter((d) => d.direction === 'deposit_refund')
+                          .reduce((sum, d) => sum + (d.amount || 0), 0);
+
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedArtisanId(a.id);
+                            setArtisanLedgerMonth('all');
+                            setConfirmDeleteArtisanId('');
+                          }}
+                          className={`w-full text-left rounded-lg p-4 transition-colors cursor-pointer border ${
+                            isSelected
+                              ? 'bg-[#fcf9f8] border-[#8c5e43] ring-1 ring-[#8c5e43]/25 shadow-warm'
+                              : 'bg-white border-[#e0d8d3] hover:bg-[#fcf9f8]'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3">
+                            <div className="w-12 h-12 rounded-lg overflow-hidden border border-[#e0d8d3] bg-[#fcf9f8] shrink-0 flex items-center justify-center">
+                              <MediaImage
+                                src={a.avatarUrl}
+                                alt={a.name}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-serif text-base text-[#1b1c1c] truncate">
+                                  {a.name}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${
+                                    artApproval === 'approved'
+                                      ? 'bg-[#e8ded8] text-[#70472d]'
+                                      : artApproval === 'rejected'
+                                      ? 'bg-[#ffdad6] text-[#93000a]'
+                                      : 'bg-[#f6f3f2] text-[#b0704c] border border-[#e0d8d3]'
+                                  }`}
+                                >
+                                  {ARTISAN_APPROVAL_LABELS[artApproval]}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#51443d] truncate">
+                                {a.specialty || '工藝導師'}
+                                {a.phone ? ` · ${a.phone}` : ''}
+                              </p>
+                              <p className="text-[11px] text-[#70472d] tabular-nums">
+                                課堂 {linkedCount} 門 · 待結算 HK$ {unpaidHKD.toLocaleString()} · 按金 HK${' '}
+                                {heldDep.toLocaleString()}
+                              </p>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Right Detail Workspace */}
+                  {activeArtisan && (
+                    <div className="lg:col-span-8 space-y-6">
+                      {/* 1. Artisan Profile & Account Card */}
+                      <div className="bg-white border border-[#e0d8d3] rounded-lg p-6 shadow-warm space-y-5">
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-[#e0d8d3] pb-5">
+                          <div className="flex gap-4 min-w-0">
+                            <div className="w-20 h-20 rounded-lg overflow-hidden border border-[#e0d8d3] shrink-0 bg-[#fcf9f8] flex items-center justify-center">
+                              <MediaImage
+                                src={activeArtisan.avatarUrl}
+                                alt={activeArtisan.name}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                            <div className="min-w-0 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span
+                                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
+                                    getArtisanApprovalStatus(activeArtisan) === 'approved'
+                                      ? 'bg-[#e8ded8] text-[#70472d]'
+                                      : getArtisanApprovalStatus(activeArtisan) === 'rejected'
+                                      ? 'bg-[#ffdad6] text-[#93000a]'
+                                      : 'bg-[#f6f3f2] text-[#b0704c] border border-[#e0d8d3]'
+                                  }`}
+                                >
+                                  {ARTISAN_APPROVAL_LABELS[getArtisanApprovalStatus(activeArtisan)]}
+                                </span>
+                                <span className="text-[#73594c]">
+                                  {activeArtisan.isVisible ? '前台公開顯示中' : '前台已隱藏'} · 資歷{' '}
+                                  {activeArtisan.yearsExperience} 年
+                                </span>
+                                <span className="text-[#70472d]">
+                                  · {activeArtisan.hasPasscode ? '已開通 6 位數 PIN 登入' : '尚未設定登入 PIN'}
+                                </span>
+                              </div>
+                              <h3 className="text-2xl font-serif text-[#1b1c1c]">
+                                {activeArtisan.name}
+                              </h3>
+                              <p className="text-xs text-[#51443d]">
+                                專長：{activeArtisan.specialty || '—'} · 電話（帳號）：
+                                <span className="tabular-nums">{activeArtisan.phone || '未填寫'}</span>
+                              </p>
+                              <p className="text-xs text-[#70472d] tabular-nums">
+                                參考預設課堂基準：HK$ {(activeArtisan.defaultSessionPay ?? 0).toLocaleString()} / 堂
+                                <span className="text-[#73594c]">
+                                  （各門課程仍可獨立設定不同導師薪酬與原材料成本）
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap sm:flex-col gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setArtisanNewPin('');
+                                setArtisanPinError('');
+                                setEditingArtisan(activeArtisan);
+                              }}
+                              className="px-3.5 h-8 rounded-lg border border-[#e0d8d3] text-xs font-medium text-[#73594c] hover:bg-[#e8ded8]/50 cursor-pointer"
+                            >
+                              編輯資料 / 重設 PIN
+                            </button>
+                            {getArtisanApprovalStatus(activeArtisan) !== 'approved' ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await saveArtisan({
+                                    ...activeArtisan,
+                                    approvalStatus: 'approved',
+                                    isVisible: true,
+                                    reviewNote: '管理員已核准公開職人簡介',
+                                  });
+                                  setArtisans(await fetchArtisans());
+                                  await onCatalogRefresh();
+                                }}
+                                className="px-3.5 h-8 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
+                              >
+                                核准公開
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await saveArtisan({
+                                    ...activeArtisan,
+                                    isVisible: !activeArtisan.isVisible,
+                                  });
+                                  setArtisans(await fetchArtisans());
+                                  await onCatalogRefresh();
+                                }}
+                                className="px-3.5 h-8 rounded-lg border border-[#e0d8d3] text-xs text-[#51443d] hover:bg-[#f6f3f2] cursor-pointer"
+                              >
+                                {activeArtisan.isVisible ? '隱藏前台簡介' : '於前台顯示'}
+                              </button>
+                            )}
+                            {confirmDeleteArtisanId === activeArtisan.id ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await deleteArtisan(activeArtisan.id);
+                                  setConfirmDeleteArtisanId('');
+                                  setSelectedArtisanId('');
+                                  setArtisans(await fetchArtisans());
+                                  await onCatalogRefresh();
+                                }}
+                                className="px-3.5 h-8 rounded-lg bg-[#ba1a1a] text-white text-xs font-medium cursor-pointer"
+                              >
+                                確認刪除導師
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteArtisanId(activeArtisan.id)}
+                                className="px-3.5 h-8 rounded-lg text-xs text-[#ba1a1a] hover:bg-[#ffdad6]/40 cursor-pointer"
+                              >
+                                刪除導師
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {(activeArtisan.quote || activeArtisan.bio || activeArtisan.reviewNote) && (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-[#51443d]">
+                            {(activeArtisan.quote || activeArtisan.bio) && (
+                              <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-3.5 space-y-1">
+                                <p className="font-medium text-[#73594c]">導師簡介與引言</p>
+                                {activeArtisan.quote && (
+                                  <p className="italic text-[#70472d]">「{activeArtisan.quote}」</p>
+                                )}
+                                {activeArtisan.bio && (
+                                  <p className="leading-relaxed whitespace-pre-line">{activeArtisan.bio}</p>
+                                )}
+                              </div>
+                            )}
+                            {activeArtisan.reviewNote && (
+                              <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-3.5 space-y-1">
+                                <p className="font-medium text-[#73594c]">管理員審核備註</p>
+                                <p className="leading-relaxed whitespace-pre-line">
+                                  {activeArtisan.reviewNote}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 2. Courses Taught by Selected Artisan + Per-Course Pay Breakdown */}
+                      <div className="bg-white border border-[#e0d8d3] rounded-lg p-6 shadow-warm space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e0d8d3] pb-3">
+                          <div>
+                            <h4 className="text-lg font-serif text-[#1b1c1c]">
+                              該導師的課堂與個別薪酬設定（共 {activeLinkedCourses.length} 門）
+                            </h4>
+                            <p className="text-xs text-[#51443d]">
+                              同一位導師教授不同課程或指定上課日期可設定不同導師薪酬與原材料成本，點擊「調整此課薪酬」即可直接修改。
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const defaultTime = calculateTimeRangeDisplay('14:00', '17:00');
+                              const basePay = activeArtisan.defaultSessionPay ?? 1000;
+                              setRequireArtisanConfirmAfterEdit(true);
+                              setEditingCourse({
+                                title: '',
+                                category: '陶藝拉坯',
+                                level: '初學入門',
+                                startTime: '14:00',
+                                endTime: '17:00',
+                                duration: defaultTime.fullDisplay,
+                                totalSessions: 1,
+                                sessionDates: [],
+                                courseStatus: 'recruiting',
+                                instructorFee: basePay,
+                                materialCost: 0,
+                                instructorPayPerSession: basePay,
+                                sessionPayOverrides: {},
+                                price: 680,
+                                maxSeats: 6,
+                                enrolledCount: 0,
+                                scheduleText: buildScheduleText({
+                                  sessionDates: [],
+                                  totalSessions: 1,
+                                  startTime: '14:00',
+                                  endTime: '17:00',
+                                }),
+                                location: '將軍澳工坊本館',
+                                summary: '',
+                                description: '',
+                                materialsIncluded: '',
+                                imageUrl: '',
+                                imageVisible: true,
+                                artisanId: activeArtisan.id,
+                                artisanName: activeArtisan.name,
+                                isVisible: true,
+                                approvalStatus: 'approved',
+                                reviewNote: '',
+                                lastEditedByRole: 'admin',
+                                order: courses.length + 1,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-lg border border-[#8c5e43] text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/50 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            為此導師新增課程
+                          </button>
+                        </div>
+
+                        {activeLinkedCourses.length === 0 ? (
+                          <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-8 text-center text-xs text-[#51443d]">
+                            此導師目前尚未關聯任何體驗課程，可點擊右上方按鈕直接為其建立新課程。
+                          </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {activeLinkedCourses.map((c) => {
+                              const cost = resolveCourseSessionCost(c);
+                              const approval = getCourseApprovalStatus(c);
+                              const statusKey = (c.courseStatus || 'recruiting') as CourseStatus;
+                              const sortedDates = [...(c.sessionDates || [])].filter(Boolean).sort();
+                              const overrideEntries = Object.entries(c.sessionPayOverrides || {}).sort(
+                                ([a], [b]) => a.localeCompare(b)
+                              );
+
+                              return (
+                                <div
+                                  key={c.id}
+                                  className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-4 space-y-2.5"
+                                >
+                                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                                    <div className="space-y-1 min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                        <span
+                                          className={`px-2 py-0.5 rounded-full font-medium ${
+                                            approval === 'approved'
+                                              ? 'bg-[#8c5e43] text-white'
+                                              : approval === 'rejected'
+                                              ? 'bg-[#ffdad6] text-[#93000a]'
+                                              : 'bg-white border border-[#e0d8d3] text-[#70472d]'
+                                          }`}
+                                        >
+                                          {COURSE_APPROVAL_LABELS[approval]}
+                                        </span>
+                                        <span className="text-[#73594c]">
+                                          {COURSE_STATUS_LABELS[statusKey]} ·{' '}
+                                          {c.isVisible ? '前台架上' : '未上架'}
+                                        </span>
+                                        <span className="text-[#51443d] tabular-nums">
+                                          · 學員 {c.enrolledCount ?? 0} / {c.maxSeats} 人 · 對外學費 HK${' '}
+                                          {c.price.toLocaleString()}
+                                        </span>
+                                      </div>
+                                      <h5 className="text-base font-serif text-[#1b1c1c]">{c.title}</h5>
+                                      <p className="text-xs text-[#51443d] tabular-nums">
+                                        時段：{c.duration} · 共 {c.totalSessions || sortedDates.length || 1} 堂
+                                        {sortedDates.length > 0
+                                          ? `（${sortedDates.map(formatDateWithWeekday).join('、')}）`
+                                          : ''}
+                                      </p>
+                                    </div>
+
+                                    <div className="flex flex-col sm:items-end gap-1.5 shrink-0">
+                                      <div className="text-left sm:text-right">
+                                        <p className="text-sm font-serif text-[#70472d] tabular-nums">
+                                          每堂課堂成本 HK$ {cost.total.toLocaleString()}
+                                        </p>
+                                        <p className="text-[11px] text-[#51443d] tabular-nums">
+                                          導師薪酬 HK$ {cost.instructorFee.toLocaleString()} ＋ 原材料 HK${' '}
+                                          {cost.materialCost.toLocaleString()}
+                                        </p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRequireArtisanConfirmAfterEdit(true);
+                                          setEditingCourse(c);
+                                        }}
+                                        className="px-3 h-8 rounded-lg bg-white border border-[#e0d8d3] text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/60 cursor-pointer"
+                                      >
+                                        調整此課薪酬／編輯課程
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {overrideEntries.length > 0 && (
+                                    <div className="pt-2 border-t border-[#e0d8d3] flex flex-wrap items-center gap-1.5 text-[11px]">
+                                      <span className="text-[#73594c]">指定日期獨立調薪：</span>
+                                      {overrideEntries.map(([dStr, amt]) => (
+                                        <span
+                                          key={dStr}
+                                          className="px-2 py-0.5 rounded bg-white border border-[#8c5e43]/40 text-[#70472d] tabular-nums"
+                                        >
+                                          {formatDateWithWeekday(dStr)}: HK$ {Number(amt).toLocaleString()}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 3. Selected Artisan Accounting Settlement Workspace */}
+                      <div className="bg-white border border-[#e0d8d3] rounded-lg p-6 shadow-warm space-y-5">
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e0d8d3] pb-3">
+                          <div className="flex items-center gap-2">
+                            <Wallet className="w-5 h-5 text-[#8c5e43]" />
+                            <div>
+                              <h4 className="text-lg font-serif text-[#1b1c1c]">
+                                {activeArtisan.name} — 會計結算資訊
+                              </h4>
+                              <p className="text-xs text-[#51443d]">
+                                彙總該導師的逐堂應支課酬、已發放／待結算金額與按金交付退回出入記錄。
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              value={artisanLedgerMonth}
+                              onChange={(e) => setArtisanLedgerMonth(e.target.value)}
+                              className="h-9 px-3 rounded-lg bg-[#fcf9f8] border border-[#e0d8d3] text-xs text-[#1b1c1c] tabular-nums"
+                            >
+                              <option value="all">全部月份累計</option>
+                              {ledgerMonthOptions.map((m) => (
+                                <option key={m} value={m}>
+                                  {m} 月份
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAccountingArtisanFilter(activeArtisan.name);
+                                setTab('accounting');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
+                            >
+                              <Calendar className="w-3.5 h-3.5" />
+                              前往總會計帳新增／管理記錄
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* 4 Settlement KPI Cards */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                          <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-4 space-y-1">
+                            <p className="text-[11px] text-[#73594c]">應支課堂成本總額</p>
+                            <p className="text-xl font-serif text-[#1b1c1c] tabular-nums">
+                              HK$ {ledgerTotalShouldPay.toLocaleString()}
+                            </p>
+                            <p className="text-[11px] text-[#51443d] tabular-nums">
+                              導師 HK$ {ledgerInstructorFeeSum.toLocaleString()} ＋ 材料 HK${' '}
+                              {ledgerMaterialCostSum.toLocaleString()}
+                            </p>
+                          </div>
+                          <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-4 space-y-1">
+                            <p className="text-[11px] text-[#73594c]">已發放支薪</p>
+                            <p className="text-xl font-serif text-[#70472d] tabular-nums">
+                              HK$ {ledgerPaidSum.toLocaleString()}
+                            </p>
+                            <p className="text-[11px] text-[#51443d] tabular-nums">
+                              已結清 {billableSessions.filter((s) => s.payStatus === 'paid').length} 堂
+                            </p>
+                          </div>
+                          <div className="bg-[#fcf9f8] border border-[#8c5e43]/40 rounded-lg p-4 space-y-1">
+                            <p className="text-[11px] text-[#70472d] font-medium">待發放結算餘額</p>
+                            <p className="text-xl font-serif text-[#70472d] tabular-nums">
+                              HK$ {ledgerUnpaidSum.toLocaleString()}
+                            </p>
+                            <p className="text-[11px] text-[#51443d] tabular-nums">
+                              待發放 {billableSessions.filter((s) => s.payStatus !== 'paid').length} 堂
+                            </p>
+                          </div>
+                          <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-4 space-y-1">
+                            <p className="text-[11px] text-[#73594c]">在押按金淨額</p>
+                            <p className="text-xl font-serif text-[#1b1c1c] tabular-nums">
+                              HK$ {heldDepositNet.toLocaleString()}
+                            </p>
+                            <p className="text-[11px] text-[#51443d] tabular-nums">
+                              約定按金 HK$ {(activeArtisan.depositRequiredAmount ?? 0).toLocaleString()}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Session Payout Ledger */}
+                        <div className="space-y-2">
+                          <h5 className="text-xs font-medium text-[#51443d]">
+                            逐堂課酬結算明細（共 {ledgerSessions.length} 筆）
+                          </h5>
+                          {ledgerSessions.length === 0 ? (
+                            <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-6 text-center text-xs text-[#73594c]">
+                              此篩選期間尚無課堂支薪記錄，可點擊右上角前往總會計帳從課程日曆一鍵匯入或新增。
+                            </div>
+                          ) : (
+                            <div className="border border-[#e0d8d3] rounded-lg overflow-hidden">
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-xs text-left">
+                                  <thead className="bg-[#f6f3f2] text-[#51443d] border-b border-[#e0d8d3]">
+                                    <tr>
+                                      <th className="px-4 py-2.5 font-medium">日期與時段</th>
+                                      <th className="px-3 py-2.5 font-medium">授課課程</th>
+                                      <th className="px-3 py-2.5 font-medium">出勤</th>
+                                      <th className="px-3 py-2.5 font-medium">薪酬與材料拆帳</th>
+                                      <th className="px-4 py-2.5 font-medium text-right">支薪狀態／操作</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[#e0d8d3]">
+                                    {ledgerSessions.map((s) => {
+                                      const isCancelled = s.attendanceStatus === 'cancelled';
+                                      const totalAmt = isCancelled ? 0 : s.payAmount || 0;
+                                      const feeAmt = isCancelled
+                                        ? 0
+                                        : s.instructorFee ?? totalAmt;
+                                      const matAmt = isCancelled ? 0 : s.materialCost ?? 0;
+                                      return (
+                                        <tr key={s.id} className="hover:bg-[#fcf9f8]">
+                                          <td className="px-4 py-2.5 tabular-nums text-[#1b1c1c]">
+                                            <div>{formatDateWithWeekday(s.sessionDate)}</div>
+                                            <div className="text-[11px] text-[#73594c]">
+                                              {s.startTime}-{s.endTime}
+                                            </div>
+                                          </td>
+                                          <td className="px-3 py-2.5 text-[#1b1c1c]">
+                                            <div className="font-medium">{s.courseTitle}</div>
+                                            {s.note && (
+                                              <div className="text-[11px] text-[#73594c]">{s.note}</div>
+                                            )}
+                                          </td>
+                                          <td className="px-3 py-2.5 text-[#51443d]">
+                                            {ATTENDANCE_LABELS[s.attendanceStatus]}
+                                            {s.substituteName ? `（${s.substituteName}）` : ''}
+                                          </td>
+                                          <td className="px-3 py-2.5 tabular-nums">
+                                            <div className="font-medium text-[#70472d]">
+                                              HK$ {totalAmt.toLocaleString()}
+                                            </div>
+                                            {!isCancelled && (
+                                              <div className="text-[11px] text-[#73594c]">
+                                                導師 HK$ {feeAmt.toLocaleString()} + 材料 HK${' '}
+                                                {matAmt.toLocaleString()}
+                                              </div>
+                                            )}
+                                          </td>
+                                          <td className="px-4 py-2.5 text-right">
+                                            {isCancelled ? (
+                                              <span className="text-[#73594c]">已取消不計薪</span>
+                                            ) : (
+                                              <div className="inline-flex items-center gap-2">
+                                                <span
+                                                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                                    s.payStatus === 'paid'
+                                                      ? 'bg-[#e8ded8] text-[#70472d]'
+                                                      : 'bg-[#fcf9f8] border border-[#e0d8d3] text-[#b0704c]'
+                                                  }`}
+                                                >
+                                                  {s.payStatus === 'paid'
+                                                    ? `已發放${s.paidAt ? ` (${s.paidAt})` : ''}`
+                                                    : '待發放'}
+                                                </span>
+                                                <button
+                                                  type="button"
+                                                  disabled={togglingSessionId === s.id}
+                                                  onClick={async () => {
+                                                    setTogglingSessionId(s.id);
+                                                    try {
+                                                      const nextPayStatus =
+                                                        s.payStatus === 'paid' ? 'unpaid' : 'paid';
+                                                      await saveInstructorSession({
+                                                        ...s,
+                                                        payStatus: nextPayStatus,
+                                                        paidAt:
+                                                          nextPayStatus === 'paid'
+                                                            ? new Date().toISOString().slice(0, 10)
+                                                            : '',
+                                                      });
+                                                      setInstructorSessions(
+                                                        await fetchInstructorSessions()
+                                                      );
+                                                    } finally {
+                                                      setTogglingSessionId('');
+                                                    }
+                                                  }}
+                                                  className="px-2.5 h-7 rounded border border-[#e0d8d3] bg-white text-[11px] text-[#73594c] hover:bg-[#e8ded8]/50 cursor-pointer disabled:opacity-50"
+                                                >
+                                                  {togglingSessionId === s.id
+                                                    ? '更新中...'
+                                                    : s.payStatus === 'paid'
+                                                    ? '改為待發放'
+                                                    : '標記已發放'}
+                                                </button>
+                                              </div>
+                                            )}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Deposit In / Refund Ledger */}
+                        <div className="space-y-2">
+                          <h5 className="text-xs font-medium text-[#51443d]">
+                            按金交付與退回出入記錄（共 {ledgerDeposits.length} 筆）
+                          </h5>
+                          {ledgerDeposits.length === 0 ? (
+                            <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-5 text-center text-xs text-[#73594c]">
+                              尚無此導師的按金出入記錄。
+                            </div>
+                          ) : (
+                            <div className="border border-[#e0d8d3] rounded-lg overflow-hidden">
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-xs text-left">
+                                  <thead className="bg-[#f6f3f2] text-[#51443d] border-b border-[#e0d8d3]">
+                                    <tr>
+                                      <th className="px-4 py-2.5 font-medium">日期</th>
+                                      <th className="px-3 py-2.5 font-medium">出入方向</th>
+                                      <th className="px-3 py-2.5 font-medium">關聯課程／帳戶</th>
+                                      <th className="px-3 py-2.5 font-medium">方式與單號</th>
+                                      <th className="px-4 py-2.5 font-medium text-right">金額 (HK$)</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[#e0d8d3]">
+                                    {ledgerDeposits.map((d) => (
+                                      <tr key={d.id} className="hover:bg-[#fcf9f8]">
+                                        <td className="px-4 py-2.5 tabular-nums text-[#51443d]">
+                                          {formatDateWithWeekday(d.transactionDate)}
+                                        </td>
+                                        <td className="px-3 py-2.5">
+                                          <span
+                                            className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                              d.direction === 'deposit_in'
+                                                ? 'bg-[#e8ded8] text-[#70472d]'
+                                                : 'bg-[#fcf9f8] border border-[#e0d8d3] text-[#51443d]'
+                                            }`}
+                                          >
+                                            {d.direction === 'deposit_in' ? '導師交付按金' : '公司退回按金'}
+                                          </span>
+                                        </td>
+                                        <td className="px-3 py-2.5 text-[#1b1c1c]">
+                                          {d.courseTitle || '職人按金帳戶'}
+                                          {d.note && (
+                                            <span className="block text-[11px] text-[#73594c]">{d.note}</span>
+                                          )}
+                                        </td>
+                                        <td className="px-3 py-2.5 text-[#51443d]">
+                                          {d.method}
+                                          {d.referenceNo ? ` · ${d.referenceNo}` : ''}
+                                          {d.status === 'cancelled' ? '（已作廢）' : ''}
+                                        </td>
+                                        <td
+                                          className={`px-4 py-2.5 text-right font-medium tabular-nums ${
+                                            d.status === 'cancelled'
+                                              ? 'line-through text-[#73594c]'
+                                              : d.direction === 'deposit_in'
+                                              ? 'text-[#70472d]'
+                                              : 'text-[#ba1a1a]'
+                                          }`}
+                                        >
+                                          {d.direction === 'deposit_in' ? '+' : '-'}HK${' '}
+                                          {(d.amount || 0).toLocaleString()}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {tab === 'members' && hasPermission('members') && (
           <div className="space-y-6">
@@ -1622,7 +2752,14 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                             existingPinHash: adm.pinHash,
                             isSuperAdmin: adm.isSuperAdmin,
                             isActive: adm.isActive,
-                            permissions: { ...adm.permissions },
+                            permissions: {
+                              ...DEFAULT_PERMS,
+                              ...adm.permissions,
+                              artisans:
+                                adm.permissions?.artisans ?? adm.permissions?.courses ?? false,
+                              accounting:
+                                adm.permissions?.accounting ?? adm.permissions?.payments ?? false,
+                            },
                             createdAt: adm.createdAt,
                           })
                         }
@@ -1647,7 +2784,13 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
                   <div className="flex flex-wrap gap-1.5">
                     {PERMISSION_LABELS.map((p) => {
-                      const enabled = adm.isSuperAdmin || adm.permissions[p.key];
+                      const enabled =
+                        adm.isSuperAdmin ||
+                        (p.key === 'artisans'
+                          ? Boolean(adm.permissions?.artisans ?? adm.permissions?.courses)
+                          : p.key === 'accounting'
+                          ? Boolean(adm.permissions?.accounting ?? adm.permissions?.payments)
+                          : Boolean(adm.permissions[p.key]));
                       return (
                         <span
                           key={p.key}
@@ -1715,7 +2858,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   }
                 />
                 <NumberFieldWithVisibility
-                  label="課程費用（港幣 HK$） *"
+                  label="對外實際上課學費（港幣 HK$，僅管理員可制定） *"
                   value={editingCourse.price ?? 0}
                   onChange={(val) => setEditingCourse({ ...editingCourse, price: val })}
                   min={0}
@@ -1774,54 +2917,195 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   </select>
                 </div>
 
-                {/* Instructor Pay Per Session (Internal Accounting) */}
-                <label className="block space-y-1.5">
-                  <span className="block text-xs font-medium text-[#51443d]">
-                    導師每堂授課課酬（港幣 HK$，內部會計計算用）
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={editingCourse.instructorPayPerSession ?? 0}
-                    onChange={(e) =>
+                <div className="space-y-1.5">
+                  <OptionOrCustomField
+                    label="授課職人姓名"
+                    value={editingCourse.artisanName || ''}
+                    onChange={(val) => {
+                      const matched = artisans.find((a) => a.name === val);
                       setEditingCourse({
                         ...editingCourse,
-                        instructorPayPerSession: Number(e.target.value),
+                        artisanName: val,
+                        artisanId: matched?.id || '',
+                      });
+                    }}
+                    options={Array.from(
+                      new Set([...artisans.map((a) => a.name), '陳清和', '林沐恩', '葉書嫻'].filter(Boolean))
+                    )}
+                    optionStorageKey="course_artisan"
+                    placeholder="輸入客座或自訂職人姓名..."
+                    visible={isFieldVisible(editingCourse.fieldVisibility, 'artisanName')}
+                    onToggleVisible={(next) =>
+                      setEditingCourse({
+                        ...editingCourse,
+                        fieldVisibility: { ...(editingCourse.fieldVisibility || {}), artisanName: next },
                       })
                     }
-                    placeholder="例如：1200"
-                    className="w-full h-11 px-3.5 rounded-lg bg-white border border-[#e0d8d3] text-sm tabular-nums focus:outline-none focus:border-[#8c5e43]"
                   />
-                </label>
+                  {(() => {
+                    const matched = artisans.find(
+                      (a) =>
+                        (editingCourse.artisanId && a.id === editingCourse.artisanId) ||
+                        a.name === editingCourse.artisanName
+                    );
+                    if (!matched) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const base = matched.defaultSessionPay ?? 0;
+                          const mat = editingCourse.materialCost ?? 0;
+                          setEditingCourse({
+                            ...editingCourse,
+                            instructorFee: base,
+                            instructorPayPerSession: base + mat,
+                          });
+                        }}
+                        className="text-[11px] text-[#70472d] underline hover:text-[#8c5e43] cursor-pointer"
+                      >
+                        套用 {matched.name} 參考基準薪酬（HK$ {(matched.defaultSessionPay ?? 0).toLocaleString()}）
+                      </button>
+                    );
+                  })()}
+                </div>
 
-                <OptionOrCustomField
-                  label="授課職人姓名"
-                  value={editingCourse.artisanName || ''}
-                  onChange={(val) => {
-                    const matched = artisans.find((a) => a.name === val);
-                    setEditingCourse({
-                      ...editingCourse,
-                      artisanName: val,
-                      artisanId: matched?.id || editingCourse.artisanId || '',
-                      instructorPayPerSession:
-                        editingCourse.instructorPayPerSession ||
-                        matched?.defaultSessionPay ||
-                        0,
-                    });
-                  }}
-                  options={Array.from(
-                    new Set([...artisans.map((a) => a.name), '陳清和', '林沐恩', '葉書嫻'].filter(Boolean))
+                {/* Per-Course 3-Way Class Cost Split + Per-Date Overrides */}
+                <div className="sm:col-span-2 bg-[#fcf9f8] border border-[#8c5e43]/40 rounded-lg p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-[#70472d]">
+                      此課程專屬課堂成本與導師薪酬（不同課堂可設定不同薪酬，HK$）
+                    </span>
+                    <span className="text-xs font-serif text-[#70472d] tabular-nums">
+                      每堂合計：HK$ {resolveCourseSessionCost(editingCourse).total.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <label className="block space-y-1">
+                      <span className="block text-[11px] font-medium text-[#51443d]">
+                        每堂導師薪酬 (HK$)
+                      </span>
+                      <CleanNumberInput
+                        min={0}
+                        value={
+                          editingCourse.instructorFee ??
+                          editingCourse.instructorPayPerSession ??
+                          0
+                        }
+                        onChange={(fee) => {
+                          const mat = editingCourse.materialCost ?? 0;
+                          setEditingCourse({
+                            ...editingCourse,
+                            instructorFee: fee,
+                            instructorPayPerSession: fee + mat,
+                          });
+                        }}
+                        placeholder="例如：900"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="block text-[11px] font-medium text-[#51443d]">
+                        每堂原材料成本 (HK$)
+                      </span>
+                      <CleanNumberInput
+                        min={0}
+                        value={editingCourse.materialCost ?? 0}
+                        onChange={(mat) => {
+                          const fee =
+                            editingCourse.instructorFee ??
+                            editingCourse.instructorPayPerSession ??
+                            0;
+                          setEditingCourse({
+                            ...editingCourse,
+                            instructorFee: fee,
+                            materialCost: mat,
+                            instructorPayPerSession: fee + mat,
+                          });
+                        }}
+                        placeholder="例如：300"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="block text-[11px] font-medium text-[#70472d]">
+                        每堂課堂總成本／支薪 (HK$)
+                      </span>
+                      <CleanNumberInput
+                        min={0}
+                        value={editingCourse.instructorPayPerSession ?? 0}
+                        onChange={(total) => {
+                          const mat = Math.min(editingCourse.materialCost ?? 0, total);
+                          setEditingCourse({
+                            ...editingCourse,
+                            instructorPayPerSession: total,
+                            materialCost: mat,
+                            instructorFee: Math.max(0, total - mat),
+                          });
+                        }}
+                        placeholder="自動加總或手動調整"
+                      />
+                    </label>
+                  </div>
+
+                  {(editingCourse.sessionDates || []).length > 0 && (
+                    <div className="pt-2 border-t border-[#e0d8d3] space-y-2">
+                      <p className="text-[11px] font-medium text-[#51443d]">
+                        依上課日期獨立設定不同課堂成本／薪酬（選填，留空則套用上方本課程預設金額）：
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {[...(editingCourse.sessionDates || [])]
+                          .filter(Boolean)
+                          .sort()
+                          .map((dateStr) => {
+                            const hasOverride =
+                              editingCourse.sessionPayOverrides &&
+                              Object.prototype.hasOwnProperty.call(
+                                editingCourse.sessionPayOverrides,
+                                dateStr
+                              );
+                            return (
+                              <div
+                                key={dateStr}
+                                className="flex items-center justify-between gap-2 bg-white border border-[#e0d8d3] rounded px-3 py-1.5"
+                              >
+                                <span className="text-[11px] text-[#1b1c1c] tabular-nums">
+                                  {formatDateWithWeekday(dateStr)}
+                                </span>
+                                <CleanNumberInput
+                                  min={0}
+                                  allowEmpty
+                                  value={
+                                    hasOverride
+                                      ? editingCourse.sessionPayOverrides?.[dateStr]
+                                      : undefined
+                                  }
+                                  placeholder={`預設 ${editingCourse.instructorPayPerSession ?? 0}`}
+                                  onClear={() => {
+                                    const nextOverrides = {
+                                      ...(editingCourse.sessionPayOverrides || {}),
+                                    };
+                                    delete nextOverrides[dateStr];
+                                    setEditingCourse({
+                                      ...editingCourse,
+                                      sessionPayOverrides: nextOverrides,
+                                    });
+                                  }}
+                                  onChange={(val) =>
+                                    setEditingCourse({
+                                      ...editingCourse,
+                                      sessionPayOverrides: {
+                                        ...(editingCourse.sessionPayOverrides || {}),
+                                        [dateStr]: val,
+                                      },
+                                    })
+                                  }
+                                  className="w-28 h-8 px-2 rounded border border-[#e0d8d3] text-xs text-right tabular-nums focus:outline-none focus:border-[#8c5e43]"
+                                />
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
                   )}
-                  optionStorageKey="course_artisan"
-                  placeholder="輸入客座或自訂職人姓名..."
-                  visible={isFieldVisible(editingCourse.fieldVisibility, 'artisanName')}
-                  onToggleVisible={(next) =>
-                    setEditingCourse({
-                      ...editingCourse,
-                      fieldVisibility: { ...(editingCourse.fieldVisibility || {}), artisanName: next },
-                    })
-                  }
-                />
+                </div>
                 <OptionOrCustomField
                   label="適合難度程度"
                   value={editingCourse.level || ''}
@@ -2056,7 +3340,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 mediaAssets={mediaAssets}
                 onUploaded={(a) => setMediaAssets((prev) => [a, ...prev])}
               />
-              <div className="flex gap-4 pt-2">
+              <div className="flex flex-wrap gap-4 pt-2">
                 <label className="inline-flex items-center gap-2 text-xs text-[#51443d] cursor-pointer">
                   <input
                     type="checkbox"
@@ -2078,70 +3362,314 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   顯示課程圖片
                 </label>
               </div>
+
+              {/* Bi-directional Approval & Review Control Box */}
+              <div className="bg-[#fcf9f8] border border-[#8c5e43]/40 rounded-lg p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[#70472d]">
+                    雙向開班審批進度：
+                    {COURSE_APPROVAL_LABELS[getCourseApprovalStatus(editingCourse)]}
+                  </span>
+                  {editingCourse.artisanConfirmedAt && (
+                    <span className="text-[11px] text-[#73594c] tabular-nums">
+                      職人最後確認於：{editingCourse.artisanConfirmedAt.replace('T', ' ')}
+                    </span>
+                  )}
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="block text-xs font-medium text-[#51443d]">
+                    管理員審核意見／給職人的確認或退件說明
+                  </span>
+                  <textarea
+                    rows={2}
+                    value={editingCourse.reviewNote || ''}
+                    onChange={(e) =>
+                      setEditingCourse({ ...editingCourse, reviewNote: e.target.value })
+                    }
+                    placeholder="例如：已調整上課日期與材料費成本，請職人最後確認後再安排正式上架。"
+                    className="w-full p-2.5 rounded-lg bg-white border border-[#e0d8d3] text-xs"
+                  />
+                </label>
+
+                {editingCourse.id && getCourseApprovalStatus(editingCourse) === 'approved' && (
+                  <label className="inline-flex items-center gap-2 text-xs text-[#70472d] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={requireArtisanConfirmAfterEdit}
+                      onChange={(e) => setRequireArtisanConfirmAfterEdit(e.target.checked)}
+                    />
+                    若有更動時間、日子、課堂成本或內容，點擊下方「送交職人最後確認」後再重新上架
+                  </label>
+                )}
+              </div>
             </div>
-            <div className="px-6 py-4 border-t border-[#e0d8d3] flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingCourse(null)}
-                className="px-4 h-10 rounded-lg border border-[#e0d8d3] text-xs cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const sTime = editingCourse.startTime || '12:00';
-                  const eTime = editingCourse.endTime || '13:15';
-                  const calc = calculateTimeRangeDisplay(sTime, eTime);
-                  const computedDuration = calc.isValid
-                    ? calc.fullDisplay
-                    : editingCourse.duration || '12:00-13:15 (1 小時 15分鐘)';
-                  const computedSchedule =
-                    editingCourse.scheduleText ||
-                    buildScheduleText({
-                      sessionDates: editingCourse.sessionDates,
-                      totalSessions: editingCourse.totalSessions,
+
+            <div className="px-6 py-4 border-t border-[#e0d8d3] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
+                {editingCourse.id && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await saveCourse({
+                        ...(editingCourse as Course),
+                        id: editingCourse.id,
+                        approvalStatus: 'rejected',
+                        isVisible: false,
+                        lastEditedByRole: 'admin',
+                        reviewNote:
+                          editingCourse.reviewNote?.trim() || '管理員暫未批核此申請，請修正後重新提交。',
+                      });
+                      setEditingCourse(null);
+                      setCourses(await fetchCourses());
+                      await onCatalogRefresh();
+                    }}
+                    className="px-3.5 h-10 rounded-lg border border-[#ba1a1a]/40 text-xs font-medium text-[#ba1a1a] hover:bg-[#ffdad6]/40 cursor-pointer"
+                  >
+                    拒絕申請
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingCourse(null)}
+                  className="px-4 h-10 rounded-lg border border-[#e0d8d3] text-xs cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const sTime = editingCourse.startTime || '12:00';
+                    const eTime = editingCourse.endTime || '13:15';
+                    const calc = calculateTimeRangeDisplay(sTime, eTime);
+                    const computedDuration = calc.isValid
+                      ? calc.fullDisplay
+                      : editingCourse.duration || '12:00-13:15 (1 小時 15分鐘)';
+                    const computedSchedule =
+                      editingCourse.scheduleText ||
+                      buildScheduleText({
+                        sessionDates: editingCourse.sessionDates,
+                        totalSessions: editingCourse.totalSessions,
+                        startTime: sTime,
+                        endTime: eTime,
+                      });
+                    const curStatus = editingCourse.id
+                      ? getCourseApprovalStatus(editingCourse)
+                      : 'approved';
+                    const nextStatus =
+                      editingCourse.id &&
+                      curStatus === 'approved' &&
+                      requireArtisanConfirmAfterEdit
+                        ? 'pending_artisan_confirm'
+                        : curStatus;
+                    const nextVisible =
+                      nextStatus === 'approved' ? Boolean(editingCourse.isVisible) : false;
+
+                    const costResolved = resolveCourseSessionCost(editingCourse);
+                    await saveCourse({
+                      id: editingCourse.id,
+                      title: editingCourse.title || '未命名課程',
+                      category: editingCourse.category || '陶藝拉坯',
+                      level: editingCourse.level || '初學入門',
+                      duration: computedDuration,
                       startTime: sTime,
                       endTime: eTime,
+                      totalSessions:
+                        editingCourse.totalSessions ??
+                        Math.max(1, editingCourse.sessionDates?.length || 1),
+                      sessionDates: editingCourse.sessionDates || [],
+                      courseStatus: (editingCourse.courseStatus || 'recruiting') as CourseStatus,
+                      instructorPayPerSession: Number(
+                        editingCourse.instructorPayPerSession ?? costResolved.total
+                      ),
+                      instructorFee: Number(
+                        editingCourse.instructorFee ?? costResolved.instructorFee
+                      ),
+                      materialCost: Number(
+                        editingCourse.materialCost ?? costResolved.materialCost
+                      ),
+                      sessionPayOverrides: editingCourse.sessionPayOverrides || {},
+                      price: editingCourse.price ?? 680,
+                      maxSeats: editingCourse.maxSeats ?? 6,
+                      enrolledCount: editingCourse.enrolledCount ?? 0,
+                      scheduleText: computedSchedule,
+                      location: editingCourse.location || '將軍澳工坊本館',
+                      summary: editingCourse.summary || '',
+                      description: editingCourse.description || '',
+                      materialsIncluded: editingCourse.materialsIncluded || '含工坊材料與工具',
+                      imageUrl: editingCourse.imageUrl || '',
+                      imageVisible: Boolean(editingCourse.imageVisible),
+                      artisanId: editingCourse.artisanId || '',
+                      artisanName: editingCourse.artisanName || '',
+                      isVisible: nextVisible,
+                      order: editingCourse.order ?? 1,
+                      fieldVisibility: editingCourse.fieldVisibility || {},
+                      approvalStatus: nextStatus,
+                      reviewNote: editingCourse.reviewNote || '',
+                      lastEditedByRole: 'admin',
+                      artisanConfirmedAt: editingCourse.artisanConfirmedAt || '',
+                      publishedAt: editingCourse.publishedAt || '',
+                      createdAt: editingCourse.createdAt,
                     });
+                    setEditingCourse(null);
+                    setCourses(await fetchCourses());
+                    await onCatalogRefresh();
+                  }}
+                  className="px-4 h-10 rounded-lg border border-[#8c5e43] bg-white text-[#70472d] text-xs font-medium hover:bg-[#e8ded8]/40 cursor-pointer"
+                >
+                  僅儲存修改
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const sTime = editingCourse.startTime || '12:00';
+                    const eTime = editingCourse.endTime || '13:15';
+                    const calc = calculateTimeRangeDisplay(sTime, eTime);
+                    const computedDuration = calc.isValid
+                      ? calc.fullDisplay
+                      : editingCourse.duration || '12:00-13:15 (1 小時 15分鐘)';
+                    const computedSchedule =
+                      editingCourse.scheduleText ||
+                      buildScheduleText({
+                        sessionDates: editingCourse.sessionDates,
+                        totalSessions: editingCourse.totalSessions,
+                        startTime: sTime,
+                        endTime: eTime,
+                      });
+                    const costResolved = resolveCourseSessionCost(editingCourse);
 
-                  await saveCourse({
-                    id: editingCourse.id,
-                    title: editingCourse.title || '未命名課程',
-                    category: editingCourse.category || '陶藝拉坯',
-                    level: editingCourse.level || '初學入門',
-                    duration: computedDuration,
-                    startTime: sTime,
-                    endTime: eTime,
-                    totalSessions: editingCourse.totalSessions ?? Math.max(1, editingCourse.sessionDates?.length || 1),
-                    sessionDates: editingCourse.sessionDates || [],
-                    courseStatus: (editingCourse.courseStatus || 'recruiting') as CourseStatus,
-                    instructorPayPerSession: Number(editingCourse.instructorPayPerSession ?? 0),
-                    price: editingCourse.price ?? 680,
-                    maxSeats: editingCourse.maxSeats ?? 6,
-                    enrolledCount: editingCourse.enrolledCount ?? 0,
-                    scheduleText: computedSchedule,
-                    location: editingCourse.location || '將軍澳工坊本館',
-                    summary: editingCourse.summary || '',
-                    description: editingCourse.description || '',
-                    materialsIncluded: editingCourse.materialsIncluded || '含工坊材料與工具',
-                    imageUrl: editingCourse.imageUrl || '',
-                    imageVisible: Boolean(editingCourse.imageVisible),
-                    artisanId: editingCourse.artisanId || '',
-                    artisanName: editingCourse.artisanName || '',
-                    isVisible: Boolean(editingCourse.isVisible),
-                    order: editingCourse.order ?? 1,
-                    fieldVisibility: editingCourse.fieldVisibility || {},
-                    createdAt: editingCourse.createdAt,
-                  });
-                  setEditingCourse(null);
-                  setCourses(await fetchCourses());
-                  await onCatalogRefresh();
-                }}
-                className="px-6 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium cursor-pointer"
-              >
-                儲存課程資料
-              </button>
+                    await saveCourse({
+                      id: editingCourse.id,
+                      title: editingCourse.title || '未命名課程',
+                      category: editingCourse.category || '陶藝拉坯',
+                      level: editingCourse.level || '初學入門',
+                      duration: computedDuration,
+                      startTime: sTime,
+                      endTime: eTime,
+                      totalSessions:
+                        editingCourse.totalSessions ??
+                        Math.max(1, editingCourse.sessionDates?.length || 1),
+                      sessionDates: editingCourse.sessionDates || [],
+                      courseStatus: (editingCourse.courseStatus || 'recruiting') as CourseStatus,
+                      instructorPayPerSession: Number(
+                        editingCourse.instructorPayPerSession ?? costResolved.total
+                      ),
+                      instructorFee: Number(
+                        editingCourse.instructorFee ?? costResolved.instructorFee
+                      ),
+                      materialCost: Number(
+                        editingCourse.materialCost ?? costResolved.materialCost
+                      ),
+                      sessionPayOverrides: editingCourse.sessionPayOverrides || {},
+                      price: editingCourse.price ?? 680,
+                      maxSeats: editingCourse.maxSeats ?? 6,
+                      enrolledCount: editingCourse.enrolledCount ?? 0,
+                      scheduleText: computedSchedule,
+                      location: editingCourse.location || '將軍澳工坊本館',
+                      summary: editingCourse.summary || '',
+                      description: editingCourse.description || '',
+                      materialsIncluded: editingCourse.materialsIncluded || '含工坊材料與工具',
+                      imageUrl: editingCourse.imageUrl || '',
+                      imageVisible: Boolean(editingCourse.imageVisible),
+                      artisanId: editingCourse.artisanId || '',
+                      artisanName: editingCourse.artisanName || '',
+                      isVisible: false,
+                      order: editingCourse.order ?? 1,
+                      fieldVisibility: editingCourse.fieldVisibility || {},
+                      approvalStatus: 'pending_artisan_confirm',
+                      reviewNote:
+                        editingCourse.reviewNote?.trim() ||
+                        '管理員已批核／調整方案，請職人最後確認上課時間、日子、課堂成本及內容。',
+                      lastEditedByRole: 'admin',
+                      artisanConfirmedAt: '',
+                      publishedAt: editingCourse.publishedAt || '',
+                      createdAt: editingCourse.createdAt,
+                    });
+                    setEditingCourse(null);
+                    setCourses(await fetchCourses());
+                    await onCatalogRefresh();
+                  }}
+                  className="px-4 h-10 rounded-lg bg-[#e8ded8] text-[#70472d] text-xs font-medium hover:bg-[#e0d8d3] cursor-pointer"
+                >
+                  批核並送交職人最後確認
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const sTime = editingCourse.startTime || '12:00';
+                    const eTime = editingCourse.endTime || '13:15';
+                    const calc = calculateTimeRangeDisplay(sTime, eTime);
+                    const computedDuration = calc.isValid
+                      ? calc.fullDisplay
+                      : editingCourse.duration || '12:00-13:15 (1 小時 15分鐘)';
+                    const computedSchedule =
+                      editingCourse.scheduleText ||
+                      buildScheduleText({
+                        sessionDates: editingCourse.sessionDates,
+                        totalSessions: editingCourse.totalSessions,
+                        startTime: sTime,
+                        endTime: eTime,
+                      });
+                    const costResolved = resolveCourseSessionCost(editingCourse);
+
+                    await saveCourse({
+                      id: editingCourse.id,
+                      title: editingCourse.title || '未命名課程',
+                      category: editingCourse.category || '陶藝拉坯',
+                      level: editingCourse.level || '初學入門',
+                      duration: computedDuration,
+                      startTime: sTime,
+                      endTime: eTime,
+                      totalSessions:
+                        editingCourse.totalSessions ??
+                        Math.max(1, editingCourse.sessionDates?.length || 1),
+                      sessionDates: editingCourse.sessionDates || [],
+                      courseStatus: (editingCourse.courseStatus || 'recruiting') as CourseStatus,
+                      instructorPayPerSession: Number(
+                        editingCourse.instructorPayPerSession ?? costResolved.total
+                      ),
+                      instructorFee: Number(
+                        editingCourse.instructorFee ?? costResolved.instructorFee
+                      ),
+                      materialCost: Number(
+                        editingCourse.materialCost ?? costResolved.materialCost
+                      ),
+                      sessionPayOverrides: editingCourse.sessionPayOverrides || {},
+                      price: editingCourse.price ?? 680,
+                      maxSeats: editingCourse.maxSeats ?? 6,
+                      enrolledCount: editingCourse.enrolledCount ?? 0,
+                      scheduleText: computedSchedule,
+                      location: editingCourse.location || '將軍澳工坊本館',
+                      summary: editingCourse.summary || '',
+                      description: editingCourse.description || '',
+                      materialsIncluded: editingCourse.materialsIncluded || '含工坊材料與工具',
+                      imageUrl: editingCourse.imageUrl || '',
+                      imageVisible: Boolean(editingCourse.imageVisible),
+                      artisanId: editingCourse.artisanId || '',
+                      artisanName: editingCourse.artisanName || '',
+                      isVisible: true,
+                      order: editingCourse.order ?? 1,
+                      fieldVisibility: editingCourse.fieldVisibility || {},
+                      approvalStatus: 'approved',
+                      reviewNote:
+                        editingCourse.reviewNote?.trim() || '管理員已完成最終定價並正式上架公開。',
+                      lastEditedByRole: 'admin',
+                      artisanConfirmedAt: editingCourse.artisanConfirmedAt || '',
+                      publishedAt: new Date().toISOString().slice(0, 19),
+                      createdAt: editingCourse.createdAt,
+                    });
+                    setEditingCourse(null);
+                    setCourses(await fetchCourses());
+                    await onCatalogRefresh();
+                  }}
+                  className="px-5 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
+                >
+                  正式上架公開
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2189,7 +3717,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 }
               />
               <label className="block space-y-1.5">
-                <span className="block text-xs font-medium text-[#51443d]">聯絡電話（後台內部用）</span>
+                <span className="block text-xs font-medium text-[#51443d]">聯絡電話（亦為職人登入帳號）</span>
                 <input
                   type="tel"
                   value={editingArtisan.phone || ''}
@@ -2199,19 +3727,55 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 />
               </label>
               <label className="block space-y-1.5">
-                <span className="block text-xs font-medium text-[#51443d]">每堂預設課酬（港幣 HK$）</span>
-                <input
-                  type="number"
+                <span className="block text-xs font-medium text-[#51443d]">
+                  參考預設每堂課堂成本（僅供參考，各課程可獨立設薪，HK$）
+                </span>
+                <CleanNumberInput
                   min={0}
                   value={editingArtisan.defaultSessionPay ?? 1000}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     setEditingArtisan({
                       ...editingArtisan,
-                      defaultSessionPay: Number(e.target.value),
+                      defaultSessionPay: val,
                     })
                   }
                   placeholder="例如：1200"
-                  className="w-full h-11 px-3.5 rounded-lg border border-[#e0d8d3] text-sm tabular-nums focus:outline-none focus:border-[#8c5e43]"
+                />
+              </label>
+              <label className="block space-y-1.5">
+                <span className="block text-xs font-medium text-[#51443d]">職人資格審核狀態</span>
+                <select
+                  value={editingArtisan.approvalStatus || 'approved'}
+                  onChange={(e) => {
+                    const nextApproval = e.target.value as ArtisanApprovalStatus;
+                    setEditingArtisan({
+                      ...editingArtisan,
+                      approvalStatus: nextApproval,
+                      isVisible: nextApproval === 'approved' ? true : false,
+                    });
+                  }}
+                  className="w-full h-11 px-3.5 rounded-lg border border-[#e0d8d3] text-sm bg-white"
+                >
+                  <option value="pending">待審核職人（不公開）</option>
+                  <option value="approved">已核准（可於前台公開）</option>
+                  <option value="rejected">已拒絕</option>
+                </select>
+              </label>
+              <label className="block space-y-1.5">
+                <span className="block text-xs font-medium text-[#51443d]">
+                  設定／重設職人登入 PIN 碼（6 位數純數字，選填）
+                </span>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={artisanNewPin}
+                  onChange={(e) => {
+                    setArtisanPinError('');
+                    setArtisanNewPin(e.target.value.replace(/\D/g, '').slice(0, 6));
+                  }}
+                  placeholder={editingArtisan.hasPasscode ? '留空則維持原 PIN 碼' : '輸入 6 位數字為職人開通登入'}
+                  className="w-full h-11 px-3.5 rounded-lg border border-[#e0d8d3] text-sm tracking-[0.2em] tabular-nums focus:outline-none focus:border-[#8c5e43]"
                 />
               </label>
             </div>
@@ -2259,6 +3823,17 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               }
             />
 
+            <label className="block space-y-1.5">
+              <span className="block text-xs font-medium text-[#51443d]">管理員審核備註（顯示於職人工作台）</span>
+              <input
+                type="text"
+                value={editingArtisan.reviewNote || ''}
+                onChange={(e) => setEditingArtisan({ ...editingArtisan, reviewNote: e.target.value })}
+                placeholder="例如：已完成作品集與背景審核，歡迎開始申請開班！"
+                className="w-full h-11 px-3.5 rounded-lg border border-[#e0d8d3] text-xs"
+              />
+            </label>
+
             {/* Linked Courses Preview */}
             {editingArtisan.name && (
               <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-3.5 space-y-2">
@@ -2281,14 +3856,20 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                           c.artisanName === editingArtisan.name ||
                           (editingArtisan.id && c.artisanId === editingArtisan.id)
                       )
-                      .map((c) => (
-                        <li key={c.id} className="flex items-center justify-between gap-2">
-                          <span>• {c.title}</span>
-                          <span className="text-[#73594c] tabular-nums">
-                            {c.duration} · 每堂課酬 HK$ {(c.instructorPayPerSession ?? editingArtisan.defaultSessionPay ?? 0).toLocaleString()}
-                          </span>
-                        </li>
-                      ))}
+                      .map((c) => {
+                        const cost = resolveCourseSessionCost(c, undefined, editingArtisan.defaultSessionPay ?? 0);
+                        return (
+                          <li key={c.id} className="flex items-center justify-between gap-2">
+                            <span>• {c.title}</span>
+                            <span className="text-[#73594c] tabular-nums">
+                              {c.duration} · 每堂 HK$ {cost.total.toLocaleString()}
+                              {cost.hasSplit
+                                ? `（導師 ${cost.instructorFee.toLocaleString()} + 材料 ${cost.materialCost.toLocaleString()}）`
+                                : ''}
+                            </span>
+                          </li>
+                        );
+                      })}
                   </ul>
                 )}
               </div>
@@ -2324,6 +3905,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 顯示照片
               </label>
             </div>
+            {artisanPinError && <p className="text-xs text-[#ba1a1a]">{artisanPinError}</p>}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -2335,13 +3917,28 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  await saveArtisan({
+                  setArtisanPinError('');
+                  if (artisanNewPin && !/^\d{6}$/.test(artisanNewPin)) {
+                    setArtisanPinError('職人 PIN 碼必須為 6 位數純數字');
+                    return;
+                  }
+                  if (artisanNewPin && !editingArtisan.phone?.trim()) {
+                    setArtisanPinError('設定 PIN 碼前請先填寫職人的手提電話號碼');
+                    return;
+                  }
+                  const savedArtisanId = await saveArtisan({
                     id: editingArtisan.id,
+                    ownerUid: editingArtisan.ownerUid || '',
                     name: editingArtisan.name || '駐店職人',
                     specialty: editingArtisan.specialty || '',
                     yearsExperience: editingArtisan.yearsExperience ?? 5,
                     phone: editingArtisan.phone || '',
                     defaultSessionPay: Number(editingArtisan.defaultSessionPay ?? 0),
+                    depositRequiredAmount: Number(editingArtisan.depositRequiredAmount ?? 0),
+                    depositStatus: editingArtisan.depositStatus || 'unpaid',
+                    approvalStatus: editingArtisan.approvalStatus || 'approved',
+                    reviewNote: editingArtisan.reviewNote || '',
+                    hasPasscode: Boolean(editingArtisan.hasPasscode || artisanNewPin),
                     quote: editingArtisan.quote || '',
                     bio: editingArtisan.bio || '',
                     avatarUrl: editingArtisan.avatarUrl || '',
@@ -2351,13 +3948,21 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                     fieldVisibility: editingArtisan.fieldVisibility || {},
                     createdAt: editingArtisan.createdAt,
                   });
+                  if (artisanNewPin && editingArtisan.phone) {
+                    await adminSetArtisanPin({
+                      artisanId: savedArtisanId,
+                      phone: editingArtisan.phone,
+                      newPin: artisanNewPin,
+                    });
+                  }
                   setEditingArtisan(null);
+                  setArtisanNewPin('');
                   setArtisans(await fetchArtisans());
                   await onCatalogRefresh();
                 }}
                 className="px-6 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium cursor-pointer"
               >
-                儲存職人
+                儲存職人資料
               </button>
             </div>
           </div>

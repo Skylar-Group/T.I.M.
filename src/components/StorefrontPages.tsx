@@ -2,12 +2,14 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Calendar,
   CheckCircle2,
   Clock,
   MapPin,
   Send,
   Users,
+  X,
 } from 'lucide-react';
 import { ensureAnonymousSession, formatFrontAuthError } from '../lib/firebase';
 import { createContactSubmission } from '../services/firestoreService';
@@ -67,9 +69,10 @@ interface StorefrontPagesProps {
   artisans: Artisan[];
   galleryWorks: GalleryWork[];
   selectedCourse: Course | null;
-  onNavigate: (page: PublicPageKey | 'admin') => void;
+  onNavigate: (page: PublicPageKey | 'admin' | 'artisan') => void;
   onSelectCourse: (course: Course) => void;
   onBookCourse: (course: Course) => void;
+  onOpenArtisanPortal?: () => void;
   firebaseReady: boolean;
 }
 
@@ -83,6 +86,7 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
   onNavigate,
   onSelectCourse,
   onBookCourse,
+  onOpenArtisanPortal,
   firebaseReady,
 }) => {
   const [courseFilter, setCourseFilter] = useState<string>('全部');
@@ -90,6 +94,7 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
   const [courseArtisanFilter, setCourseArtisanFilter] = useState<string>('全部');
   const [courseLevelFilter, setCourseLevelFilter] = useState<string>('全部');
   const [galleryFilter, setGalleryFilter] = useState<string>('全部');
+  const [viewingArtisan, setViewingArtisan] = useState<Artisan | null>(null);
 
   // Contact form state
   const [contactForm, setContactForm] = useState({
@@ -103,9 +108,200 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
   const [contactSuccess, setContactSuccess] = useState(false);
   const [contactError, setContactError] = useState('');
 
-  const visibleCourses = courses.filter((c) => c.isVisible);
-  const visibleArtisans = artisans.filter((a) => a.isVisible);
+  const visibleCourses = courses.filter(
+    (c) => c.isVisible && (!c.approvalStatus || c.approvalStatus === 'approved')
+  );
+  const visibleArtisans = artisans.filter(
+    (a) => a.isVisible && (!a.approvalStatus || a.approvalStatus === 'approved')
+  );
   const visibleGallery = galleryWorks.filter((g) => g.isVisible);
+
+  const getCoursesForArtisan = (artisan: Artisan) =>
+    visibleCourses.filter(
+      (c) =>
+        (artisan.id && c.artisanId === artisan.id) ||
+        (c.artisanName && c.artisanName.trim() === artisan.name.trim())
+    );
+
+  const renderArtisanModal = () => {
+    if (!viewingArtisan) return null;
+    const afv = viewingArtisan.fieldVisibility;
+    const artisanCourses = getCoursesForArtisan(viewingArtisan);
+
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-[#1b1c1c]/50 flex items-center justify-center p-4"
+        onClick={() => setViewingArtisan(null)}
+      >
+        <div
+          className="bg-white border border-[#e0d8d3] rounded-lg max-w-4xl w-full max-h-[90vh] flex flex-col shadow-warm overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between px-6 py-4 border-b border-[#e0d8d3] bg-[#fcf9f8]">
+            <div>
+              <p className="text-xs text-[#73594c]">導師介紹與開辦課程</p>
+              <h3 className="text-xl font-serif text-[#1b1c1c]">{viewingArtisan.name}</h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setViewingArtisan(null)}
+              className="p-2 rounded-lg text-[#51443d] hover:bg-[#e8ded8]/60 cursor-pointer"
+              aria-label="關閉視窗"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="p-6 overflow-y-auto space-y-6">
+            {/* Artisan Summary Header */}
+            <div className="flex flex-col sm:flex-row gap-5 items-start bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-5">
+              {viewingArtisan.imageVisible && (
+                <div className="w-28 h-28 rounded-lg overflow-hidden border border-[#e0d8d3] bg-white flex items-center justify-center shrink-0">
+                  <MediaImage
+                    src={viewingArtisan.avatarUrl}
+                    alt={viewingArtisan.name}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+              )}
+              <div className="space-y-2 flex-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#73594c]">
+                  {isFieldVisible(afv, 'specialty') && viewingArtisan.specialty && (
+                    <span>{viewingArtisan.specialty}</span>
+                  )}
+                  {isFieldVisible(afv, 'specialty') &&
+                    viewingArtisan.specialty &&
+                    isFieldVisible(afv, 'yearsExperience') && <span aria-hidden="true">·</span>}
+                  {isFieldVisible(afv, 'yearsExperience') && (
+                    <span className="tabular-nums">工藝資歷 {viewingArtisan.yearsExperience} 年</span>
+                  )}
+                </div>
+                {isFieldVisible(afv, 'quote') && viewingArtisan.quote && (
+                  <p className="text-sm font-serif text-[#70472d] whitespace-pre-line">
+                    「{viewingArtisan.quote}」
+                  </p>
+                )}
+                {isFieldVisible(afv, 'bio') && viewingArtisan.bio && (
+                  <p className="text-sm text-[#51443d] leading-relaxed whitespace-pre-line">
+                    {viewingArtisan.bio}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* All Courses Taught by This Artisan */}
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <h4 className="text-lg font-serif text-[#1b1c1c] flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-[#8c5e43]" />
+                  {viewingArtisan.name} 導師的所有課程（{artisanCourses.length} 門）
+                </h4>
+              </div>
+
+              {artisanCourses.length === 0 ? (
+                <div className="bg-[#f6f3f2] border border-[#e0d8d3] rounded-lg p-8 text-center text-sm text-[#51443d]">
+                  這位導師目前暫無公開招生中的課程，歡迎前往聯絡預約頁面諮詢包班或留意工坊最新開班公告。
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {artisanCourses.map((course) => {
+                    const remaining = Math.max(0, course.maxSeats - course.enrolledCount);
+                    const durationDisplay = getCourseTimeDisplay(course);
+                    const sortedDates = [...(course.sessionDates || [])].filter(Boolean).sort();
+                    const statusText = COURSE_STATUS_LABEL[course.courseStatus || 'recruiting'];
+
+                    return (
+                      <div
+                        key={course.id}
+                        className="bg-white border border-[#e0d8d3] rounded-lg overflow-hidden shadow-warm flex flex-col justify-between"
+                      >
+                        <div>
+                          {course.imageVisible && course.imageUrl && (
+                            <div className="aspect-[16/9] bg-[#fcf9f8] overflow-hidden flex items-center justify-center border-b border-[#e0d8d3]">
+                              <MediaImage
+                                src={course.imageUrl}
+                                alt={course.title}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                          )}
+                          <div className="p-4 space-y-2">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#73594c]">
+                              <span className="text-[#8c5e43] font-medium">{statusText}</span>
+                              <span>·</span>
+                              <span>{course.category}</span>
+                              <span>·</span>
+                              <span>{course.level}</span>
+                            </div>
+                            <h5 className="text-base font-serif text-[#1b1c1c] leading-snug">
+                              {course.title}
+                            </h5>
+                            {course.summary && (
+                              <p className="text-xs text-[#51443d] line-clamp-2 whitespace-pre-line">
+                                {course.summary}
+                              </p>
+                            )}
+                            <div className="pt-1 space-y-1 text-xs text-[#73594c] tabular-nums">
+                              {durationDisplay && <p>上課時段：{durationDisplay}</p>}
+                              {sortedDates.length > 0 && (
+                                <p>
+                                  開課日期：{sortedDates.map(formatDateWithWeekday).join('、')}
+                                </p>
+                              )}
+                              {course.location && <p>地點：{course.location}</p>}
+                              <p>
+                                名額 {course.maxSeats} 人 ·{' '}
+                                <span className="text-[#b0704c]">
+                                  {remaining > 0 ? `餘 ${remaining} 席` : '已額滿'}
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="px-4 py-3 border-t border-[#e0d8d3] bg-[#fcf9f8] flex items-center justify-between gap-2">
+                          {isFieldVisible(course.fieldVisibility, 'price') ? (
+                            <span className="text-base font-serif text-[#70472d] tabular-nums">
+                              HK$ {course.price.toLocaleString()}
+                            </span>
+                          ) : (
+                            <span />
+                          )}
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViewingArtisan(null);
+                                onSelectCourse(course);
+                              }}
+                              className="px-3 h-8 rounded-lg border border-[#e0d8d3] bg-white text-xs font-medium text-[#73594c] hover:bg-[#e8ded8]/50 cursor-pointer"
+                            >
+                              課程詳情
+                            </button>
+                            <button
+                              type="button"
+                              disabled={remaining === 0}
+                              onClick={() => {
+                                setViewingArtisan(null);
+                                onBookCourse(course);
+                              }}
+                              className="px-3.5 h-8 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] disabled:opacity-50 cursor-pointer"
+                            >
+                              立即報名
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const courseCategories = ['全部', ...Array.from(new Set(visibleCourses.map((c) => c.category)))];
   const courseArtisansList = [
@@ -744,35 +940,46 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-3 gap-7">
                 {featuredArtisans.map((artisan) => {
                   const afv = artisan.fieldVisibility;
+                  const artisanCourseCount = getCoursesForArtisan(artisan).length;
                   return (
                     <div
                       key={artisan.id}
-                      className="bg-white border border-[#e0d8d3] rounded-lg p-6 space-y-4"
+                      onClick={() => setViewingArtisan(artisan)}
+                      className="bg-white border border-[#e0d8d3] rounded-lg p-6 space-y-4 cursor-pointer hover:border-[#8c5e43] transition-colors flex flex-col justify-between"
                     >
-                      <div className="flex items-center gap-4">
-                        {artisan.imageVisible && (
-                          <div className="w-16 h-16 rounded-lg overflow-hidden border border-[#e0d8d3] bg-[#fcf9f8] flex items-center justify-center shrink-0">
-                            <MediaImage
-                              src={artisan.avatarUrl}
-                              alt={artisan.name}
-                              className="w-full h-full object-contain"
-                            />
+                      <div className="space-y-4">
+                        <div className="flex items-center gap-4">
+                          {artisan.imageVisible && (
+                            <div className="w-16 h-16 rounded-lg overflow-hidden border border-[#e0d8d3] bg-[#fcf9f8] flex items-center justify-center shrink-0">
+                              <MediaImage
+                                src={artisan.avatarUrl}
+                                alt={artisan.name}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                          )}
+                          <div>
+                            {isFieldVisible(afv, 'name') && (
+                              <h3 className="text-lg font-serif text-[#1b1c1c]">{artisan.name}</h3>
+                            )}
+                            {isFieldVisible(afv, 'specialty') && (
+                              <p className="text-xs text-[#73594c]">{artisan.specialty}</p>
+                            )}
                           </div>
-                        )}
-                        <div>
-                          {isFieldVisible(afv, 'name') && (
-                            <h3 className="text-lg font-serif text-[#1b1c1c]">{artisan.name}</h3>
-                          )}
-                          {isFieldVisible(afv, 'specialty') && (
-                            <p className="text-xs text-[#73594c]">{artisan.specialty}</p>
-                          )}
                         </div>
+                        {isFieldVisible(afv, 'quote') && artisan.quote && (
+                          <p className="text-sm text-[#51443d] italic whitespace-pre-line">
+                            「{artisan.quote}」
+                          </p>
+                        )}
                       </div>
-                      {isFieldVisible(afv, 'quote') && artisan.quote && (
-                        <p className="text-sm text-[#51443d] italic whitespace-pre-line">
-                          「{artisan.quote}」
-                        </p>
-                      )}
+                      <div className="pt-3 border-t border-[#e0d8d3]/70 flex items-center justify-between text-xs font-medium text-[#8c5e43]">
+                        <span className="tabular-nums">開辦課程 ({artisanCourseCount})</span>
+                        <span className="inline-flex items-center gap-1">
+                          查看所有課程
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
                     </div>
                   );
                 })}
@@ -782,6 +989,7 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
         )}
 
         {renderCustomBlocks('home')}
+        {renderArtisanModal()}
       </div>
     );
   }
@@ -1094,24 +1302,40 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
     const artSecFv = siteContent.artisansSection.fieldVisibility;
     return (
       <div className="max-w-[1280px] mx-auto px-5 md:px-12 py-12 md:py-16 space-y-12">
-        {siteContent.artisansSection.isVisible && (
-          <div className="space-y-4 max-w-2xl">
-            {isFieldVisible(artSecFv, 'title') && (
-              <h1 className="text-3xl md:text-4xl font-serif text-[#1b1c1c]">
-                {siteContent.artisansSection.title}
-              </h1>
-            )}
-            {isFieldVisible(artSecFv, 'subtitle') && (
-              <p className="text-[15px] text-[#51443d] whitespace-pre-line">
-                {siteContent.artisansSection.subtitle}
-              </p>
-            )}
-          </div>
-        )}
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          {siteContent.artisansSection.isVisible ? (
+            <div className="space-y-4 max-w-2xl">
+              {isFieldVisible(artSecFv, 'title') && (
+                <h1 className="text-3xl md:text-4xl font-serif text-[#1b1c1c]">
+                  {siteContent.artisansSection.title}
+                </h1>
+              )}
+              {isFieldVisible(artSecFv, 'subtitle') && (
+                <p className="text-[15px] text-[#51443d] whitespace-pre-line">
+                  {siteContent.artisansSection.subtitle}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div />
+          )}
+
+          {onOpenArtisanPortal && (
+            <button
+              type="button"
+              onClick={onOpenArtisanPortal}
+              className="inline-flex items-center gap-2 px-5 h-10 rounded-lg border border-[#8c5e43] bg-white text-[#70472d] text-xs font-medium hover:bg-[#e8ded8]/50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              職人／導師專區（登記開班・查詢課堂成本與按金）
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
 
         <div className="space-y-8">
           {visibleArtisans.map((artisan) => {
             const afv = artisan.fieldVisibility;
+            const artisanCourses = getCoursesForArtisan(artisan);
             const metaItems = [
               isFieldVisible(afv, 'specialty') && artisan.specialty
                 ? { key: 'spec', text: artisan.specialty }
@@ -1133,13 +1357,17 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
                 className="bg-white border border-[#e0d8d3] rounded-lg overflow-hidden shadow-warm grid grid-cols-1 md:grid-cols-12 items-center"
               >
                 {artisan.imageVisible && (
-                  <div className="md:col-span-4 bg-[#fcf9f8] flex items-center justify-center overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setViewingArtisan(artisan)}
+                    className="md:col-span-4 bg-[#fcf9f8] flex items-center justify-center overflow-hidden cursor-pointer w-full h-full"
+                  >
                     <MediaImage
                       src={artisan.avatarUrl}
                       alt={artisan.name}
                       className="w-full h-auto max-h-[420px] object-contain block"
                     />
-                  </div>
+                  </button>
                 )}
                 <div
                   className={`${
@@ -1149,7 +1377,13 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
                   {renderDotSeparated(metaItems)}
                   {isFieldVisible(afv, 'name') && (
                     <h2 className="text-2xl md:text-3xl font-serif text-[#1b1c1c]">
-                      {artisan.name}
+                      <button
+                        type="button"
+                        onClick={() => setViewingArtisan(artisan)}
+                        className="text-left hover:text-[#70472d] transition-colors cursor-pointer"
+                      >
+                        {artisan.name}
+                      </button>
                     </h2>
                   )}
                   {isFieldVisible(afv, 'quote') && artisan.quote && (
@@ -1162,6 +1396,20 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
                       {artisan.bio}
                     </p>
                   )}
+
+                  <div className="pt-3 border-t border-[#e0d8d3] flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-[#73594c] tabular-nums">
+                      目前公開開辦課程：{artisanCourses.length} 門
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setViewingArtisan(artisan)}
+                      className="inline-flex items-center gap-2 px-5 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      查看該導師的所有課程（{artisanCourses.length}）
+                    </button>
+                  </div>
                 </div>
               </article>
             );
@@ -1169,6 +1417,7 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
         </div>
 
         {renderCustomBlocks('artisans')}
+        {renderArtisanModal()}
       </div>
     );
   }

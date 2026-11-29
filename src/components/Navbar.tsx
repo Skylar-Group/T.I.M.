@@ -6,8 +6,8 @@ import { MediaImage } from './MediaImage';
 interface NavbarProps {
   siteContent: SiteContent;
   isBrandHydrated?: boolean;
-  currentPage: PublicPageKey | 'admin' | 'course-detail';
-  onNavigate: (page: PublicPageKey | 'admin') => void;
+  currentPage: PublicPageKey | 'admin' | 'course-detail' | 'artisan';
+  onNavigate: (page: PublicPageKey | 'admin' | 'artisan') => void;
   unreadNotifications: number;
   memberName?: string;
 }

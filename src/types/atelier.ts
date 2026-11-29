@@ -220,6 +220,15 @@ export interface MediaAsset {
 
 export type CourseStatus = 'recruiting' | 'ongoing' | 'completed';
 
+export type CourseApprovalStatus =
+  | 'pending_admin'
+  | 'pending_artisan_confirm'
+  | 'artisan_confirmed'
+  | 'approved'
+  | 'rejected';
+
+export type ArtisanApprovalStatus = 'pending' | 'approved' | 'rejected';
+
 export interface Course {
   id: string;
   title: string;
@@ -232,6 +241,9 @@ export interface Course {
   sessionDates?: string[];
   courseStatus?: CourseStatus;
   instructorPayPerSession?: number;
+  instructorFee?: number;
+  materialCost?: number;
+  sessionPayOverrides?: Record<string, number>;
   price: number;
   maxSeats: number;
   enrolledCount: number;
@@ -247,12 +259,18 @@ export interface Course {
   isVisible: boolean;
   order: number;
   fieldVisibility?: FieldVisibilityMap;
+  approvalStatus?: CourseApprovalStatus;
+  reviewNote?: string;
+  lastEditedByRole?: 'artisan' | 'admin';
+  artisanConfirmedAt?: string;
+  publishedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
 
 export interface Artisan {
   id: string;
+  ownerUid?: string;
   name: string;
   specialty: string;
   yearsExperience: number;
@@ -265,6 +283,11 @@ export interface Artisan {
   isVisible: boolean;
   order: number;
   fieldVisibility?: FieldVisibilityMap;
+  approvalStatus?: ArtisanApprovalStatus;
+  reviewNote?: string;
+  hasPasscode?: boolean;
+  depositRequiredAmount?: number;
+  depositStatus?: 'unpaid' | 'held' | 'partial_refunded' | 'refunded';
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -351,8 +374,34 @@ export interface InstructorSessionRecord {
   attendanceStatus: InstructorAttendanceStatus;
   substituteName: string;
   payAmount: number;
+  instructorFee?: number;
+  materialCost?: number;
   payStatus: 'unpaid' | 'paid';
+  paidAt?: string;
+  payoutMethod?: string;
+  payoutRef?: string;
   note: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ArtisanDepositDirection = 'deposit_in' | 'deposit_refund';
+
+export interface ArtisanDepositRecord {
+  id: string;
+  artisanId: string;
+  artisanName: string;
+  courseId?: string;
+  courseTitle?: string;
+  direction: ArtisanDepositDirection;
+  amount: number;
+  transactionDate: string; // YYYY-MM-DD
+  monthKey: string; // YYYY-MM
+  method: string;
+  referenceNo: string;
+  status: 'confirmed' | 'cancelled';
+  note: string;
+  recordedBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -388,6 +437,7 @@ export interface AdminPermissions {
   cms: boolean;
   media: boolean;
   courses: boolean;
+  artisans?: boolean;
   members: boolean;
   payments: boolean;
   accounting?: boolean;
