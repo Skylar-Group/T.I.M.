@@ -447,6 +447,20 @@ service cloud.firestore {
       data.updatedAt == request.time;
     }
 
+    function isValidStudioOpenSchedule(data) {
+      return data.keys().hasAll([
+        'timeSlots', 'openDates', 'restrictArtisanToOpenDates', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'timeSlots', 'openDates', 'restrictArtisanToOpenDates', 'updatedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.timeSlots is list && data.timeSlots.size() <= 20 &&
+      data.openDates is map && data.openDates.size() <= 366 &&
+      data.restrictArtisanToOpenDates is bool &&
+      data.updatedBy is string && data.updatedBy.size() <= 80 &&
+      data.createdAt is timestamp &&
+      data.updatedAt == request.time;
+    }
+
     // Startup connection check document
     match /test/connection {
       allow get: if true;
@@ -746,6 +760,15 @@ service cloud.firestore {
       allow create: if isValidId(recordId) && isAdmin() && isValidArtisanDeposit(incoming()) && incoming().createdAt == request.time;
       allow update: if isValidId(recordId) && isAdmin() && isValidArtisanDeposit(incoming()) && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(recordId) && isAdmin();
+    }
+
+    // Studio-wide open calendar dates & time slots configured by admins for artisan applications
+    match /studio_open_schedules/{scheduleId} {
+      allow get: if isValidId(scheduleId);
+      allow list: if true;
+      allow create: if isValidId(scheduleId) && isAdmin() && isValidStudioOpenSchedule(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(scheduleId) && isAdmin() && isValidStudioOpenSchedule(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(scheduleId) && isAdmin();
     }
   }
 }

@@ -372,6 +372,20 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["artisanId", "artisanName", "direction", "amount", "transactionDate", "monthKey", "method", "referenceNo", "status", "note", "recordedBy", "createdAt", "updatedAt"]
+    },
+    "StudioOpenSchedule": {
+      "title": "StudioOpenSchedule",
+      "description": "Studio-wide open booking calendar dates and class time slots configured by administrators for artisan course applications.",
+      "type": "object",
+      "properties": {
+        "timeSlots": { "type": "array" },
+        "openDates": { "type": "object", "description": "Map keyed by YYYY-MM-DD specifying opened time slot IDs and optional studio note" },
+        "restrictArtisanToOpenDates": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["timeSlots", "openDates", "restrictArtisanToOpenDates", "updatedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -450,6 +464,10 @@
     "/artisan_deposits/{recordId}": {
       "schema": { "$ref": "#/entities/ArtisanDepositRecord" },
       "description": "Stores instructor deposit payments and refund transaction records."
+    },
+    "/studio_open_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/StudioOpenSchedule" },
+      "description": "Stores administrator-configured open dates and available class time slots for instructor course applications."
     }
   }
 }

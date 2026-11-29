@@ -459,3 +459,28 @@ export interface AdminUser {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+export interface StudioTimeSlot {
+  id: string;
+  label: string;
+  startTime: string;
+  endTime: string;
+  isActive: boolean;
+  note?: string;
+}
+
+export interface OpenDateEntry {
+  slotIds: string[];
+  note?: string;
+}
+
+export interface StudioOpenSchedule {
+  id: string;
+  timeSlots: StudioTimeSlot[];
+  openDates: Record<string, OpenDateEntry>;
+  restrictArtisanToOpenDates: boolean;
+  updatedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

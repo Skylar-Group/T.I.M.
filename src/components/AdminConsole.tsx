@@ -48,6 +48,7 @@ import {
   deleteGalleryWork,
   deleteMediaAsset,
   deleteMember,
+  DEFAULT_STUDIO_OPEN_SCHEDULE,
   duplicateCourse,
   fetchAllAdminUsers,
   fetchAllArtisanDeposits,
@@ -60,6 +61,7 @@ import {
   fetchCourses,
   fetchGalleryWorks,
   fetchInstructorSessions,
+  fetchStudioOpenSchedule,
   formatDateTime,
   loginAdminWithPhonePin,
   logoutAdminSession,
@@ -94,6 +96,7 @@ import {
   Member,
   PaymentStatus,
   SiteContent,
+  StudioOpenSchedule,
 } from '../types/atelier';
 import { resolveCourseSessionCost } from '../utils/costUtils';
 import {
@@ -104,6 +107,7 @@ import {
 import { AdminAccounting } from './AdminAccounting';
 import { AdminAnalytics } from './AdminAnalytics';
 import { AdminCmsEditor } from './AdminCmsEditor';
+import { AdminOpenScheduleManager } from './AdminOpenScheduleManager';
 import { CalendarMultiDatePicker } from './CalendarMultiDatePicker';
 import {
   CleanNumberInput,
@@ -247,9 +251,12 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [adminUsers, setAdminUsers] = useState<AdminUser[]>([]);
   const [instructorSessions, setInstructorSessions] = useState<InstructorSessionRecord[]>([]);
   const [artisanDeposits, setArtisanDeposits] = useState<ArtisanDepositRecord[]>([]);
+  const [studioOpenSchedule, setStudioOpenSchedule] = useState<StudioOpenSchedule>(
+    DEFAULT_STUDIO_OPEN_SCHEDULE
+  );
 
   // Sub-modals & forms
-  const [catalogSubTab, setCatalogSubTab] = useState<'courses' | 'gallery'>('courses');
+  const [catalogSubTab, setCatalogSubTab] = useState<'courses' | 'schedule' | 'gallery'>('courses');
   const [editingCourse, setEditingCourse] = useState<Partial<Course> | null>(null);
   const [requireArtisanConfirmAfterEdit, setRequireArtisanConfirmAfterEdit] = useState(true);
   const [editingArtisan, setEditingArtisan] = useState<Partial<Artisan> | null>(null);
@@ -334,19 +341,21 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const loadAllAdminData = async () => {
     setLoadingAll(true);
     try {
-      const [revs, media, crs, arts, gal, mems, enrs, subs, admins, sessions, deps] = await Promise.all([
-        fetchCmsRevisions(),
-        fetchAllMediaAssetsForAdmin(),
-        fetchCourses(),
-        fetchArtisans(),
-        fetchGalleryWorks(),
-        fetchAllMembers(),
-        fetchAllEnrollments(),
-        fetchAllContactSubmissions(),
-        fetchAllAdminUsers(),
-        fetchInstructorSessions(),
-        fetchAllArtisanDeposits(),
-      ]);
+      const [revs, media, crs, arts, gal, mems, enrs, subs, admins, sessions, deps, openSched] =
+        await Promise.all([
+          fetchCmsRevisions(),
+          fetchAllMediaAssetsForAdmin(),
+          fetchCourses(),
+          fetchArtisans(),
+          fetchGalleryWorks(),
+          fetchAllMembers(),
+          fetchAllEnrollments(),
+          fetchAllContactSubmissions(),
+          fetchAllAdminUsers(),
+          fetchInstructorSessions(),
+          fetchAllArtisanDeposits(),
+          fetchStudioOpenSchedule(),
+        ]);
       setRevisions(revs);
       setMediaAssets(media);
       setCourses(crs);
@@ -358,6 +367,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       setAdminUsers(admins);
       setInstructorSessions(sessions);
       setArtisanDeposits(deps);
+      setStudioOpenSchedule(openSched);
     } catch (err) {
       console.error('Failed to load admin datasets:', err);
     } finally {
@@ -672,6 +682,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       courses,
       instructorSessions,
       artisanDeposits,
+      studioOpenSchedule,
     });
     const jsonStr = JSON.stringify(payload, null, 2);
     const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
@@ -681,7 +692,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
     a.download = `工坊雲端資料庫備份_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setBackupNotice('已匯出完整 JSON 備份檔案（含職人、課程審批、支薪與按金出入記錄）。');
+    setBackupNotice('已匯出完整 JSON 備份檔案（含職人、課程審批、支薪、按金與開放開課月曆設定）。');
   };
 
   const handleExportCatalogCsv = () => {
@@ -761,7 +772,9 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
       await loadAllAdminData();
       await onCatalogRefresh();
       setBackupNotice(
-        `備份還原完成：職人 ${res.artisansCount} 筆、課程 ${res.coursesCount} 筆、支薪課堂 ${res.sessionsCount} 筆、按金記錄 ${res.depositsCount} 筆。`
+        `備份還原完成：職人 ${res.artisansCount} 筆、課程 ${res.coursesCount} 筆、支薪課堂 ${res.sessionsCount} 筆、按金記錄 ${res.depositsCount} 筆${
+          res.scheduleRestored ? '，並已還原開放月曆與時段設定' : ''
+        }。`
       );
     } catch (err) {
       setBackupNotice(`還原失敗：${err instanceof Error ? err.message : '備份檔案格式不正確'}`);
@@ -971,6 +984,18 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   onChange={(e) => void handleImportJsonBackup(e)}
                   className="hidden"
                 />
+                <button
+                  type="button"
+                  onClick={() => setCatalogSubTab('schedule')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 h-10 rounded-lg border text-xs font-medium cursor-pointer ${
+                    catalogSubTab === 'schedule'
+                      ? 'border-[#8c5e43] bg-[#e8ded8] text-[#70472d]'
+                      : 'border-[#e0d8d3] bg-white text-[#70472d] hover:bg-[#e8ded8]/50'
+                  }`}
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  開放月曆與時段設置
+                </button>
                 {hasPermission('artisans') && (
                   <button
                     type="button"
@@ -1009,17 +1034,21 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (catalogSubTab === 'courses') {
+                    if (catalogSubTab !== 'gallery') {
+                      setCatalogSubTab('courses');
                       const defaultArt = artisans[0];
-                      const defaultTime = calculateTimeRangeDisplay('14:00', '17:00');
+                      const firstActiveSlot = studioOpenSchedule.timeSlots.find((s) => s.isActive);
+                      const initStart = firstActiveSlot?.startTime || '14:00';
+                      const initEnd = firstActiveSlot?.endTime || '17:00';
+                      const defaultTime = calculateTimeRangeDisplay(initStart, initEnd);
                       const basePay = defaultArt?.defaultSessionPay ?? 1000;
                       setRequireArtisanConfirmAfterEdit(true);
                       setEditingCourse({
                         title: '',
                         category: '陶藝拉坯',
                         level: '初學入門',
-                        startTime: '14:00',
-                        endTime: '17:00',
+                        startTime: initStart,
+                        endTime: initEnd,
                         duration: defaultTime.fullDisplay,
                         totalSessions: 1,
                         sessionDates: [],
@@ -1034,8 +1063,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         scheduleText: buildScheduleText({
                           sessionDates: [],
                           totalSessions: 1,
-                          startTime: '14:00',
-                          endTime: '17:00',
+                          startTime: initStart,
+                          endTime: initEnd,
                         }),
                         location: '將軍澳工坊本館',
                         summary: '',
@@ -1068,7 +1097,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   className="inline-flex items-center gap-1.5 px-5 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  新增{catalogSubTab === 'courses' ? '體驗課程' : '藝廊作品'}
+                  新增{catalogSubTab === 'gallery' ? '藝廊作品' : '體驗課程'}
                 </button>
               </div>
             </div>
@@ -1099,6 +1128,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                       : ''
                   }`,
                 },
+                {
+                  k: 'schedule',
+                  l: `開放開課月曆及時段 (${Object.keys(studioOpenSchedule.openDates).length} 日開放)`,
+                },
                 { k: 'gallery', l: `作品藝廊 (${galleryWorks.length})` },
               ].map((s) => (
                 <button
@@ -1115,6 +1148,14 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 </button>
               ))}
             </div>
+
+            {catalogSubTab === 'schedule' && (
+              <AdminOpenScheduleManager
+                schedule={studioOpenSchedule}
+                adminName={activeAdmin.name}
+                onSaved={(updated) => setStudioOpenSchedule(updated)}
+              />
+            )}
 
             {catalogSubTab === 'courses' && (
               <div className="space-y-5">
@@ -3152,6 +3193,48 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                     })
                   }
                 />
+                {studioOpenSchedule.timeSlots.some((s) => s.isActive) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[#73594c]">快速套用工坊開放時段：</span>
+                    {studioOpenSchedule.timeSlots
+                      .filter((s) => s.isActive)
+                      .map((slot) => {
+                        const isMatched =
+                          editingCourse.startTime === slot.startTime &&
+                          editingCourse.endTime === slot.endTime;
+                        return (
+                          <button
+                            key={slot.id}
+                            type="button"
+                            onClick={() => {
+                              const calc = calculateTimeRangeDisplay(slot.startTime, slot.endTime);
+                              const nextSchedule = buildScheduleText({
+                                sessionDates: editingCourse.sessionDates,
+                                totalSessions: editingCourse.totalSessions,
+                                startTime: slot.startTime,
+                                endTime: slot.endTime,
+                                fallbackText: editingCourse.scheduleText,
+                              });
+                              setEditingCourse({
+                                ...editingCourse,
+                                startTime: slot.startTime,
+                                endTime: slot.endTime,
+                                duration: calc.fullDisplay || editingCourse.duration,
+                                scheduleText: nextSchedule,
+                              });
+                            }}
+                            className={`px-2.5 h-7 rounded-full text-[11px] font-medium tabular-nums cursor-pointer border ${
+                              isMatched
+                                ? 'bg-[#8c5e43] text-white border-[#8c5e43]'
+                                : 'bg-white border-[#e0d8d3] text-[#70472d] hover:bg-[#e8ded8]/60'
+                            }`}
+                          >
+                            {slot.label} {slot.startTime}-{slot.endTime}
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <label className="block space-y-1">
                     <span className="block text-xs text-[#51443d]">開始上課時間</span>
@@ -3235,6 +3318,9 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 <CalendarMultiDatePicker
                   totalSessions={editingCourse.totalSessions ?? 1}
                   selectedDates={editingCourse.sessionDates || []}
+                  openDatesMap={studioOpenSchedule.openDates}
+                  timeSlots={studioOpenSchedule.timeSlots}
+                  restrictToOpenDates={false}
                   onTotalSessionsChange={(nextTotal) => {
                     const nextSchedule = buildScheduleText({
                       sessionDates: editingCourse.sessionDates,

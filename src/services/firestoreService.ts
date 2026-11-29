@@ -55,9 +55,12 @@ import {
   MediaAsset,
   Member,
   MemberNotification,
+  OpenDateEntry,
   PaymentMethod,
   PaymentStatus,
   SiteContent,
+  StudioOpenSchedule,
+  StudioTimeSlot,
 } from '../types/atelier';
 import { sanitizeSessionPayOverrides } from '../utils/costUtils';
 
@@ -1866,6 +1869,167 @@ export async function artisanConfirmCourseProposal(
   }
 }
 
+export const DEFAULT_STUDIO_TIME_SLOTS: StudioTimeSlot[] = [
+  {
+    id: 'slot-morning',
+    label: '早課時段',
+    startTime: '10:00',
+    endTime: '13:00',
+    isActive: true,
+    note: '上午自然採光體驗時段',
+  },
+  {
+    id: 'slot-afternoon',
+    label: '午課時段',
+    startTime: '14:00',
+    endTime: '17:00',
+    isActive: true,
+    note: '下午主力實作體驗時段',
+  },
+  {
+    id: 'slot-evening',
+    label: '晚課時段',
+    startTime: '19:00',
+    endTime: '21:30',
+    isActive: true,
+    note: '平日／週末夜間療癒時段',
+  },
+];
+
+export const DEFAULT_STUDIO_OPEN_SCHEDULE: StudioOpenSchedule = {
+  id: 'default',
+  timeSlots: DEFAULT_STUDIO_TIME_SLOTS,
+  openDates: {},
+  restrictArtisanToOpenDates: true,
+  updatedBy: '系統預設',
+};
+
+function sanitizeStudioTimeSlots(slots: unknown): StudioTimeSlot[] {
+  if (!Array.isArray(slots)) return DEFAULT_STUDIO_TIME_SLOTS;
+  const result: StudioTimeSlot[] = [];
+  for (const item of slots.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Partial<StudioTimeSlot>;
+    const id = String(raw.id || `slot-${result.length + 1}`)
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 40);
+    const label = String(raw.label || '自訂時段').trim().slice(0, 40);
+    const startTime = /^\d{2}:\d{2}$/.test(String(raw.startTime || ''))
+      ? String(raw.startTime)
+      : '14:00';
+    const endTime = /^\d{2}:\d{2}$/.test(String(raw.endTime || ''))
+      ? String(raw.endTime)
+      : '17:00';
+    if (!id || !label) continue;
+    result.push({
+      id,
+      label,
+      startTime,
+      endTime,
+      isActive: raw.isActive !== false,
+      note: String(raw.note || '').trim().slice(0, 100),
+    });
+  }
+  return result;
+}
+
+function sanitizeOpenDatesMap(
+  rawMap: unknown,
+  validSlotIds: Set<string>
+): Record<string, OpenDateEntry> {
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+  const result: Record<string, OpenDateEntry> = {};
+  const entries = Object.entries(rawMap as Record<string, unknown>)
+    .filter(([k]) => /^\d{4}-\d{2}-\d{2}$/.test(k))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(0, 366);
+  for (const [dateKey, val] of entries) {
+    if (!val || typeof val !== 'object') continue;
+    const entry = val as Partial<OpenDateEntry>;
+    const slotIds = Array.isArray(entry.slotIds)
+      ? Array.from(
+          new Set(
+            entry.slotIds
+              .map((s) => String(s || '').trim())
+              .filter((s) => s && (validSlotIds.size === 0 || validSlotIds.has(s)))
+          )
+        ).slice(0, 20)
+      : [];
+    result[dateKey] = {
+      slotIds,
+      note: String(entry.note || '').trim().slice(0, 120),
+    };
+  }
+  return result;
+}
+
+export async function fetchStudioOpenSchedule(): Promise<StudioOpenSchedule> {
+  const path = 'studio_open_schedules/default';
+  try {
+    const snap = await getDoc(doc(db, 'studio_open_schedules', 'default'));
+    if (!snap.exists()) {
+      return DEFAULT_STUDIO_OPEN_SCHEDULE;
+    }
+    const raw = snap.data() as Partial<StudioOpenSchedule>;
+    const cleanSlots = sanitizeStudioTimeSlots(raw.timeSlots);
+    const validIds = new Set(cleanSlots.map((s) => s.id));
+    return {
+      id: snap.id,
+      timeSlots: cleanSlots,
+      openDates: sanitizeOpenDatesMap(raw.openDates, validIds),
+      restrictArtisanToOpenDates: raw.restrictArtisanToOpenDates !== false,
+      updatedBy: String(raw.updatedBy || '管理員'),
+      createdAt: raw.createdAt,
+      updatedAt: raw.updatedAt,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveStudioOpenSchedule(
+  schedule: Partial<StudioOpenSchedule>,
+  updatedBy: string
+): Promise<StudioOpenSchedule> {
+  const path = 'studio_open_schedules/default';
+  const ref = doc(db, 'studio_open_schedules', 'default');
+  try {
+    const cleanSlots = sanitizeStudioTimeSlots(schedule.timeSlots);
+    const validIds = new Set(cleanSlots.map((s) => s.id));
+    const cleanDates = sanitizeOpenDatesMap(schedule.openDates, validIds);
+    const payload = {
+      timeSlots: cleanSlots,
+      openDates: cleanDates,
+      restrictArtisanToOpenDates: schedule.restrictArtisanToOpenDates !== false,
+      updatedBy: (updatedBy || '管理員').slice(0, 80),
+      updatedAt: serverTimestamp(),
+    };
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        ...payload,
+        createdAt: existingSnap.data().createdAt || serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return {
+      id: 'default',
+      timeSlots: cleanSlots,
+      openDates: cleanDates,
+      restrictArtisanToOpenDates: payload.restrictArtisanToOpenDates,
+      updatedBy: payload.updatedBy,
+      createdAt: existingSnap.exists() ? existingSnap.data().createdAt : undefined,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 // Backup & Restore Helpers (Strategy A Cloud Firestore + Strategy C JSON Export/Import)
 export interface AtelierBackupPayload {
   version: string;
@@ -1874,6 +2038,7 @@ export interface AtelierBackupPayload {
   courses: Course[];
   instructorSessions: InstructorSessionRecord[];
   artisanDeposits: ArtisanDepositRecord[];
+  studioOpenSchedule?: StudioOpenSchedule;
 }
 
 export function buildAtelierBackupJson(params: {
@@ -1881,14 +2046,16 @@ export function buildAtelierBackupJson(params: {
   courses: Course[];
   instructorSessions: InstructorSessionRecord[];
   artisanDeposits: ArtisanDepositRecord[];
+  studioOpenSchedule?: StudioOpenSchedule;
 }): AtelierBackupPayload {
   return {
-    version: '2.0',
+    version: '2.1',
     exportedAt: new Date().toISOString(),
     artisans: params.artisans,
     courses: params.courses,
     instructorSessions: params.instructorSessions,
     artisanDeposits: params.artisanDeposits,
+    studioOpenSchedule: params.studioOpenSchedule,
   };
 }
 
@@ -1897,6 +2064,7 @@ export async function restoreAtelierBackupJson(payload: AtelierBackupPayload): P
   coursesCount: number;
   sessionsCount: number;
   depositsCount: number;
+  scheduleRestored: boolean;
 }> {
   let artisansCount = 0;
   let coursesCount = 0;
@@ -2065,7 +2233,13 @@ export async function restoreAtelierBackupJson(payload: AtelierBackupPayload): P
     }
   }
 
-  return { artisansCount, coursesCount, sessionsCount, depositsCount };
+  let scheduleRestored = false;
+  if (payload.studioOpenSchedule && typeof payload.studioOpenSchedule === 'object') {
+    await saveStudioOpenSchedule(payload.studioOpenSchedule, '備份還原');
+    scheduleRestored = true;
+  }
+
+  return { artisansCount, coursesCount, sessionsCount, depositsCount, scheduleRestored };
 }
 
 // Notifications

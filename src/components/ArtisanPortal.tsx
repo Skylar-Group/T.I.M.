@@ -23,10 +23,12 @@ import { formatFrontAuthError } from '../lib/firebase';
 import {
   artisanConfirmCourseProposal,
   changeOwnArtisanPin,
+  DEFAULT_STUDIO_OPEN_SCHEDULE,
   fetchArtisanDepositsByArtisan,
   fetchCoursesByArtisan,
   fetchInstructorSessionsByArtisan,
   fetchPublicMediaAssets,
+  fetchStudioOpenSchedule,
   loginArtisanWithPhonePin,
   logoutArtisanSession,
   registerArtisanWithPhonePin,
@@ -42,6 +44,8 @@ import {
   InstructorAttendanceStatus,
   InstructorSessionRecord,
   MediaAsset,
+  StudioOpenSchedule,
+  StudioTimeSlot,
 } from '../types/atelier';
 import {
   buildScheduleText,
@@ -167,6 +171,9 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
   const [mySessions, setMySessions] = useState<InstructorSessionRecord[]>([]);
   const [myDeposits, setMyDeposits] = useState<ArtisanDepositRecord[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
+  const [studioOpenSchedule, setStudioOpenSchedule] = useState<StudioOpenSchedule>(
+    DEFAULT_STUDIO_OPEN_SCHEDULE
+  );
 
   // Course filters & modals
   const [statusFilter, setStatusFilter] = useState<'all' | CourseApprovalStatus>('all');
@@ -206,16 +213,18 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
   const loadArtisanWorkspace = async (artisan: Artisan) => {
     setLoadingData(true);
     try {
-      const [crs, sess, deps, assets] = await Promise.all([
+      const [crs, sess, deps, assets, openSched] = await Promise.all([
         fetchCoursesByArtisan(artisan.id),
         fetchInstructorSessionsByArtisan(artisan.id),
         fetchArtisanDepositsByArtisan(artisan.id),
         fetchPublicMediaAssets(),
+        fetchStudioOpenSchedule(),
       ]);
       setMyCourses(crs);
       setMySessions(sess);
       setMyDeposits(deps);
       setMediaAssets(assets);
+      setStudioOpenSchedule(openSched);
     } catch (err) {
       console.error('Failed to load artisan workspace:', err);
     } finally {
@@ -313,30 +322,34 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
     onArtisanLogout();
   };
 
-  const openNewCourseModal = () => {
+  const openNewCourseModal = (presetDate?: string) => {
     if (!activeArtisan) return;
-    const defaultTime = calculateTimeRangeDisplay('14:00', '17:00');
+    const firstActiveSlot = studioOpenSchedule.timeSlots.find((s) => s.isActive);
+    const initStart = firstActiveSlot?.startTime || '14:00';
+    const initEnd = firstActiveSlot?.endTime || '17:00';
+    const defaultTime = calculateTimeRangeDisplay(initStart, initEnd);
     const basePay = activeArtisan.defaultSessionPay ?? 1000;
+    const initDates = presetDate ? [presetDate] : [];
     setCourseModalError('');
     setEditingCourse({
       title: '',
       category: '陶藝拉坯',
       level: '初學入門',
-      startTime: '14:00',
-      endTime: '17:00',
+      startTime: initStart,
+      endTime: initEnd,
       duration: defaultTime.fullDisplay,
       totalSessions: 1,
-      sessionDates: [],
+      sessionDates: initDates,
       maxSeats: 6,
       instructorFee: basePay,
       materialCost: 0,
       instructorPayPerSession: basePay,
       sessionPayOverrides: {},
       scheduleText: buildScheduleText({
-        sessionDates: [],
+        sessionDates: initDates,
         totalSessions: 1,
-        startTime: '14:00',
-        endTime: '17:00',
+        startTime: initStart,
+        endTime: initEnd,
       }),
       location: '將軍澳工坊本館',
       summary: '',
@@ -357,10 +370,49 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
       return;
     }
 
+    const sTime = editingCourse.startTime || '14:00';
+    const eTime = editingCourse.endTime || '17:00';
+    const openDateKeys = Object.keys(studioOpenSchedule.openDates);
+    const activeSlots = studioOpenSchedule.timeSlots.filter((s) => s.isActive);
+    const selectedDates = (editingCourse.sessionDates || []).filter(Boolean);
+
+    if (studioOpenSchedule.restrictArtisanToOpenDates && openDateKeys.length > 0) {
+      if (selectedDates.length === 0) {
+        setCourseModalError('請於管理員已開放的月曆中選取至少 1 個上課日子。');
+        return;
+      }
+      const unopenDates = selectedDates.filter((d) => !studioOpenSchedule.openDates[d]);
+      if (unopenDates.length > 0) {
+        setCourseModalError(
+          `以下所選日子尚未由管理員開放申請：${unopenDates.map(formatDateWithWeekday).join('、')}，請更換為開放日子。`
+        );
+        return;
+      }
+      if (activeSlots.length > 0) {
+        const matchedSlot = activeSlots.find(
+          (s) => s.startTime === sTime && s.endTime === eTime
+        );
+        if (!matchedSlot) {
+          setCourseModalError('請從工坊已開放的開課時段選項中點選一個上課時段。');
+          return;
+        }
+        const incompatibleDates = selectedDates.filter((d) => {
+          const entry = studioOpenSchedule.openDates[d];
+          if (!entry) return true;
+          if (!entry.slotIds || entry.slotIds.length === 0) return false;
+          return !entry.slotIds.includes(matchedSlot.id);
+        });
+        if (incompatibleDates.length > 0) {
+          setCourseModalError(
+            `${incompatibleDates.map(formatDateWithWeekday).join('、')} 並未開放「${matchedSlot.label}」，請改選該日開放的時段或更換上課日期。`
+          );
+          return;
+        }
+      }
+    }
+
     setSavingCourse(true);
     try {
-      const sTime = editingCourse.startTime || '14:00';
-      const eTime = editingCourse.endTime || '17:00';
       const calc = calculateTimeRangeDisplay(sTime, eTime);
       const computedDuration = calc.isValid
         ? calc.fullDisplay
@@ -729,7 +781,7 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={openNewCourseModal}
+              onClick={() => openNewCourseModal()}
               className="inline-flex items-center gap-1.5 px-4 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
@@ -856,6 +908,84 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
         </div>
       ) : tab === 'courses' ? (
         <div className="space-y-5">
+          {/* Studio Open Schedule Preview Card for Artisans */}
+          {(() => {
+            const todayStr = new Date().toISOString().slice(0, 10);
+            const activeSlots = studioOpenSchedule.timeSlots.filter((s) => s.isActive);
+            const upcomingOpenDates = Object.keys(studioOpenSchedule.openDates)
+              .filter((d) => d >= todayStr)
+              .sort();
+            return (
+              <div className="bg-white border border-[#e0d8d3] rounded-lg p-5 shadow-warm space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-[#8c5e43]" />
+                      <h2 className="text-base font-serif text-[#1b1c1c]">
+                        工坊開放申請日子與開課時段一覽
+                      </h2>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#e8ded8] text-[#70472d] tabular-nums">
+                        近期開放 {upcomingOpenDates.length} 天
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#51443d]">
+                      {upcomingOpenDates.length > 0
+                        ? '點擊下方任一開放日子即可直接帶入開班申請表單，或查看工坊目前開放時段。'
+                        : '管理員尚未設定指定開放日期，您仍可先填寫課程開班申請送交管理員排期審批。'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openNewCourseModal(upcomingOpenDates[0])}
+                    className="inline-flex items-center gap-1.5 px-4 h-9 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    依開放時段申請開班
+                  </button>
+                </div>
+
+                {activeSlots.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-[#73594c] font-medium">工坊開放時段：</span>
+                    {activeSlots.map((slot) => (
+                      <span
+                        key={slot.id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#fcf9f8] border border-[#e0d8d3] text-[#70472d] tabular-nums"
+                      >
+                        <Clock className="w-3 h-3 text-[#8c5e43]" />
+                        <strong>{slot.label}</strong>
+                        <span>
+                          {slot.startTime}-{slot.endTime}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {upcomingOpenDates.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-xs text-[#73594c] font-medium mr-1">近期開放日：</span>
+                    {upcomingOpenDates.slice(0, 10).map((iso) => (
+                      <button
+                        key={iso}
+                        type="button"
+                        onClick={() => openNewCourseModal(iso)}
+                        className="px-2.5 h-7 rounded-lg bg-[#fcf9f8] border border-[#8c5e43]/40 text-[11px] font-medium text-[#70472d] hover:bg-[#e8ded8] cursor-pointer tabular-nums"
+                      >
+                        {formatDateWithWeekday(iso)}
+                      </button>
+                    ))}
+                    {upcomingOpenDates.length > 10 && (
+                      <span className="text-[11px] text-[#73594c] px-2 tabular-nums">
+                        ...另有 {upcomingOpenDates.length - 10} 天（可於申請月曆中查閱）
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Course Approval Filter Chips */}
           <div className="flex flex-wrap gap-2">
             {(
@@ -896,7 +1026,7 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
               </p>
               <button
                 type="button"
-                onClick={openNewCourseModal}
+                onClick={() => openNewCourseModal()}
                 className="inline-flex items-center gap-1.5 px-5 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
@@ -1728,105 +1858,287 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                 </div>
               </div>
 
-              {/* Class Time Slot */}
-              <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-4 space-y-3">
-                <p className="text-xs font-medium text-[#51443d]">
-                  開課時段（系統自動計算總時數） *
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <label className="block space-y-1">
-                    <span className="block text-xs text-[#51443d]">開始上課時間</span>
-                    <input
-                      type="time"
-                      value={editingCourse.startTime || '14:00'}
-                      onChange={(e) => {
-                        const nextStart = e.target.value;
-                        const nextEnd = editingCourse.endTime || '17:00';
-                        const calc = calculateTimeRangeDisplay(nextStart, nextEnd);
-                        const nextSchedule = buildScheduleText({
-                          sessionDates: editingCourse.sessionDates,
-                          totalSessions: editingCourse.totalSessions,
-                          startTime: nextStart,
-                          endTime: nextEnd,
-                          fallbackText: editingCourse.scheduleText,
-                        });
-                        setEditingCourse({
-                          ...editingCourse,
-                          startTime: nextStart,
-                          duration: calc.fullDisplay || editingCourse.duration,
-                          scheduleText: nextSchedule,
-                        });
-                      }}
-                      className="w-full h-11 px-3.5 rounded-lg bg-white border border-[#e0d8d3] text-sm tabular-nums"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="block text-xs text-[#51443d]">下課結束時間</span>
-                    <input
-                      type="time"
-                      value={editingCourse.endTime || '17:00'}
-                      onChange={(e) => {
-                        const nextStart = editingCourse.startTime || '14:00';
-                        const nextEnd = e.target.value;
-                        const calc = calculateTimeRangeDisplay(nextStart, nextEnd);
-                        const nextSchedule = buildScheduleText({
-                          sessionDates: editingCourse.sessionDates,
-                          totalSessions: editingCourse.totalSessions,
-                          startTime: nextStart,
-                          endTime: nextEnd,
-                          fallbackText: editingCourse.scheduleText,
-                        });
-                        setEditingCourse({
-                          ...editingCourse,
-                          endTime: nextEnd,
-                          duration: calc.fullDisplay || editingCourse.duration,
-                          scheduleText: nextSchedule,
-                        });
-                      }}
-                      className="w-full h-11 px-3.5 rounded-lg bg-white border border-[#e0d8d3] text-sm tabular-nums"
-                    />
-                  </label>
-                </div>
-                <p className="text-xs text-[#70472d] tabular-nums">
-                  時段顯示：{calculateTimeRangeDisplay(
-                    editingCourse.startTime || '14:00',
-                    editingCourse.endTime || '17:00'
-                  ).fullDisplay || editingCourse.duration}
-                </p>
-              </div>
+              {/* Step 1 & Step 2: Admin-Opened Calendar Dates + Clear Time Slot Picker */}
+              {(() => {
+                const activeSlots = studioOpenSchedule.timeSlots.filter((s) => s.isActive);
+                const openDateKeys = Object.keys(studioOpenSchedule.openDates).sort();
+                const hasOpenDates = openDateKeys.length > 0;
+                const selectedDates = editingCourse.sessionDates || [];
+                const matchedSlot = activeSlots.find(
+                  (s) =>
+                    s.startTime === (editingCourse.startTime || '') &&
+                    s.endTime === (editingCourse.endTime || '')
+                );
+                const todayStr = new Date().toISOString().slice(0, 10);
+                const upcomingOpenDates = openDateKeys.filter((d) => d >= todayStr);
 
-              <CalendarMultiDatePicker
-                totalSessions={editingCourse.totalSessions ?? 1}
-                selectedDates={editingCourse.sessionDates || []}
-                onTotalSessionsChange={(nextTotal) => {
-                  const nextSchedule = buildScheduleText({
-                    sessionDates: editingCourse.sessionDates,
-                    totalSessions: nextTotal,
-                    startTime: editingCourse.startTime,
-                    endTime: editingCourse.endTime,
-                    fallbackText: editingCourse.scheduleText,
+                const isSlotOpenForSelectedDates = (slot: StudioTimeSlot) => {
+                  if (selectedDates.length === 0) return true;
+                  return selectedDates.every((d) => {
+                    const entry = studioOpenSchedule.openDates[d];
+                    if (!entry) return !studioOpenSchedule.restrictArtisanToOpenDates;
+                    if (!entry.slotIds || entry.slotIds.length === 0) return true;
+                    return entry.slotIds.includes(slot.id);
                   });
-                  setEditingCourse({
-                    ...editingCourse,
-                    totalSessions: nextTotal,
-                    scheduleText: nextSchedule,
-                  });
-                }}
-                onDatesChange={(nextDates) => {
-                  const nextSchedule = buildScheduleText({
-                    sessionDates: nextDates,
-                    totalSessions: editingCourse.totalSessions ?? Math.max(1, nextDates.length),
-                    startTime: editingCourse.startTime,
-                    endTime: editingCourse.endTime,
-                    fallbackText: editingCourse.scheduleText,
-                  });
-                  setEditingCourse({
-                    ...editingCourse,
-                    sessionDates: nextDates,
-                    scheduleText: nextSchedule,
-                  });
-                }}
-              />
+                };
+
+                return (
+                  <div className="space-y-4">
+                    {/* Open Dates Picker (Calendar) */}
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[#70472d]">
+                          1. 選擇上課日子（{hasOpenDates ? '月曆已標示工坊管理員開放申請之日期' : '請於月曆點選開課日期'}） *
+                        </span>
+                        {hasOpenDates && (
+                          <span className="text-[11px] text-[#73594c] tabular-nums">
+                            {studioOpenSchedule.restrictArtisanToOpenDates
+                              ? `限選管理員已開放日期（共 ${openDateKeys.length} 日）`
+                              : `已顯示管理員推薦開放日（共 ${openDateKeys.length} 日）`}
+                          </span>
+                        )}
+                      </div>
+
+                      {upcomingOpenDates.length > 0 && (
+                        <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg px-3.5 py-2.5 space-y-1.5">
+                          <span className="block text-[11px] font-medium text-[#73594c]">
+                            近期可申請開放日快速點選：
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {upcomingOpenDates.slice(0, 12).map((iso) => {
+                              const alreadyPicked = selectedDates.includes(iso);
+                              return (
+                                <button
+                                  key={iso}
+                                  type="button"
+                                  onClick={() => {
+                                    let nextDates: string[];
+                                    const maxTarget = editingCourse.totalSessions ?? 1;
+                                    if (alreadyPicked) {
+                                      nextDates = selectedDates.filter((d) => d !== iso);
+                                    } else if (selectedDates.length >= maxTarget) {
+                                      nextDates = [...selectedDates, iso].sort();
+                                    } else {
+                                      nextDates = [...selectedDates, iso].sort();
+                                    }
+                                    const nextTotal = Math.max(
+                                      editingCourse.totalSessions ?? 1,
+                                      nextDates.length
+                                    );
+                                    const nextSchedule = buildScheduleText({
+                                      sessionDates: nextDates,
+                                      totalSessions: nextTotal,
+                                      startTime: editingCourse.startTime,
+                                      endTime: editingCourse.endTime,
+                                      fallbackText: editingCourse.scheduleText,
+                                    });
+                                    setEditingCourse({
+                                      ...editingCourse,
+                                      totalSessions: nextTotal,
+                                      sessionDates: nextDates,
+                                      scheduleText: nextSchedule,
+                                    });
+                                  }}
+                                  className={`px-2.5 h-7 rounded-lg text-[11px] font-medium tabular-nums cursor-pointer border transition-colors ${
+                                    alreadyPicked
+                                      ? 'bg-[#8c5e43] text-white border-[#8c5e43]'
+                                      : 'bg-white border-[#e0d8d3] text-[#70472d] hover:bg-[#e8ded8]/60'
+                                  }`}
+                                >
+                                  {formatDateWithWeekday(iso)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <CalendarMultiDatePicker
+                        totalSessions={editingCourse.totalSessions ?? 1}
+                        selectedDates={selectedDates}
+                        openDatesMap={studioOpenSchedule.openDates}
+                        timeSlots={studioOpenSchedule.timeSlots}
+                        restrictToOpenDates={studioOpenSchedule.restrictArtisanToOpenDates}
+                        selectedSlotId={matchedSlot?.id}
+                        onTotalSessionsChange={(nextTotal) => {
+                          const nextSchedule = buildScheduleText({
+                            sessionDates: editingCourse.sessionDates,
+                            totalSessions: nextTotal,
+                            startTime: editingCourse.startTime,
+                            endTime: editingCourse.endTime,
+                            fallbackText: editingCourse.scheduleText,
+                          });
+                          setEditingCourse({
+                            ...editingCourse,
+                            totalSessions: nextTotal,
+                            scheduleText: nextSchedule,
+                          });
+                        }}
+                        onDatesChange={(nextDates) => {
+                          const nextSchedule = buildScheduleText({
+                            sessionDates: nextDates,
+                            totalSessions:
+                              editingCourse.totalSessions ?? Math.max(1, nextDates.length),
+                            startTime: editingCourse.startTime,
+                            endTime: editingCourse.endTime,
+                            fallbackText: editingCourse.scheduleText,
+                          });
+                          setEditingCourse({
+                            ...editingCourse,
+                            sessionDates: nextDates,
+                            scheduleText: nextSchedule,
+                          });
+                        }}
+                      />
+                    </div>
+
+                    {/* Clear Selectable Studio Open Time Slots */}
+                    <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-[#70472d]">
+                          2. 選擇開課時段（點擊即可自動帶入開始與結束時間） *
+                        </p>
+                        <span className="text-xs text-[#70472d] tabular-nums">
+                          目前設定：
+                          {calculateTimeRangeDisplay(
+                            editingCourse.startTime || '14:00',
+                            editingCourse.endTime || '17:00'
+                          ).fullDisplay || editingCourse.duration}
+                        </span>
+                      </div>
+
+                      {activeSlots.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          {activeSlots.map((slot) => {
+                            const isSelectedSlot = matchedSlot?.id === slot.id;
+                            const compatible = isSlotOpenForSelectedDates(slot);
+                            const calc = calculateTimeRangeDisplay(slot.startTime, slot.endTime);
+                            return (
+                              <button
+                                key={slot.id}
+                                type="button"
+                                onClick={() => {
+                                  const nextSchedule = buildScheduleText({
+                                    sessionDates: editingCourse.sessionDates,
+                                    totalSessions: editingCourse.totalSessions,
+                                    startTime: slot.startTime,
+                                    endTime: slot.endTime,
+                                    fallbackText: editingCourse.scheduleText,
+                                  });
+                                  setEditingCourse({
+                                    ...editingCourse,
+                                    startTime: slot.startTime,
+                                    endTime: slot.endTime,
+                                    duration: calc.fullDisplay || editingCourse.duration,
+                                    scheduleText: nextSchedule,
+                                  });
+                                }}
+                                className={`text-left rounded-lg border p-3 space-y-1 transition-all cursor-pointer ${
+                                  isSelectedSlot
+                                    ? 'bg-[#8c5e43] text-white border-[#70472d] shadow-sm'
+                                    : compatible
+                                    ? 'bg-white border-[#8c5e43]/50 text-[#1b1c1c] hover:bg-[#e8ded8]/50'
+                                    : 'bg-[#f6f3f2] border-dashed border-[#e0d8d3] text-[#73594c]'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-medium">{slot.label}</span>
+                                  {isSelectedSlot ? (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/20 text-white">
+                                      已選用
+                                    </span>
+                                  ) : !compatible ? (
+                                    <span className="text-[10px] text-[#ba1a1a]">
+                                      部分已選日未開放
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p
+                                  className={`text-xs tabular-nums ${
+                                    isSelectedSlot ? 'text-white/95' : 'text-[#70472d]'
+                                  }`}
+                                >
+                                  {calc.isValid
+                                    ? calc.fullDisplay
+                                    : `${slot.startTime}-${slot.endTime}`}
+                                </p>
+                                {slot.note && (
+                                  <p
+                                    className={`text-[11px] truncate ${
+                                      isSelectedSlot ? 'text-white/80' : 'text-[#73594c]'
+                                    }`}
+                                  >
+                                    {slot.note}
+                                  </p>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Show manual time inputs when custom times are allowed or no studio slots defined */}
+                      {(!studioOpenSchedule.restrictArtisanToOpenDates ||
+                        activeSlots.length === 0) && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[#e0d8d3]">
+                          <label className="block space-y-1">
+                            <span className="block text-xs text-[#51443d]">開始上課時間</span>
+                            <input
+                              type="time"
+                              value={editingCourse.startTime || '14:00'}
+                              onChange={(e) => {
+                                const nextStart = e.target.value;
+                                const nextEnd = editingCourse.endTime || '17:00';
+                                const calc = calculateTimeRangeDisplay(nextStart, nextEnd);
+                                const nextSchedule = buildScheduleText({
+                                  sessionDates: editingCourse.sessionDates,
+                                  totalSessions: editingCourse.totalSessions,
+                                  startTime: nextStart,
+                                  endTime: nextEnd,
+                                  fallbackText: editingCourse.scheduleText,
+                                });
+                                setEditingCourse({
+                                  ...editingCourse,
+                                  startTime: nextStart,
+                                  duration: calc.fullDisplay || editingCourse.duration,
+                                  scheduleText: nextSchedule,
+                                });
+                              }}
+                              className="w-full h-11 px-3.5 rounded-lg bg-white border border-[#e0d8d3] text-sm tabular-nums"
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="block text-xs text-[#51443d]">下課結束時間</span>
+                            <input
+                              type="time"
+                              value={editingCourse.endTime || '17:00'}
+                              onChange={(e) => {
+                                const nextStart = editingCourse.startTime || '14:00';
+                                const nextEnd = e.target.value;
+                                const calc = calculateTimeRangeDisplay(nextStart, nextEnd);
+                                const nextSchedule = buildScheduleText({
+                                  sessionDates: editingCourse.sessionDates,
+                                  totalSessions: editingCourse.totalSessions,
+                                  startTime: nextStart,
+                                  endTime: nextEnd,
+                                  fallbackText: editingCourse.scheduleText,
+                                });
+                                setEditingCourse({
+                                  ...editingCourse,
+                                  endTime: nextEnd,
+                                  duration: calc.fullDisplay || editingCourse.duration,
+                                  scheduleText: nextSchedule,
+                                });
+                              }}
+                              className="w-full h-11 px-3.5 rounded-lg bg-white border border-[#e0d8d3] text-sm tabular-nums"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <label className="block space-y-1.5">
                 <span className="block text-xs font-medium text-[#51443d]">課程簡述（列表簡介）</span>

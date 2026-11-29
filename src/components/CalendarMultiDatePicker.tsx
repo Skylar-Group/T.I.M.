@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Clock, Lock, X } from 'lucide-react';
+import { OpenDateEntry, StudioTimeSlot } from '../types/atelier';
 import { formatDateWithWeekday } from '../utils/scheduleUtils';
 
 interface CalendarMultiDatePickerProps {
@@ -7,6 +8,10 @@ interface CalendarMultiDatePickerProps {
   selectedDates: string[];
   onTotalSessionsChange: (count: number) => void;
   onDatesChange: (dates: string[]) => void;
+  openDatesMap?: Record<string, OpenDateEntry>;
+  timeSlots?: StudioTimeSlot[];
+  restrictToOpenDates?: boolean;
+  selectedSlotId?: string;
 }
 
 const WEEKDAY_HEADERS = ['日', '一', '二', '三', '四', '五', '六'];
@@ -16,11 +21,32 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
   selectedDates,
   onTotalSessionsChange,
   onDatesChange,
+  openDatesMap,
+  timeSlots,
+  restrictToOpenDates = false,
+  selectedSlotId,
 }) => {
+  const activeSlots = useMemo(
+    () => (timeSlots || []).filter((s) => s.isActive),
+    [timeSlots]
+  );
+
+  const openDateKeys = useMemo(
+    () => (openDatesMap ? Object.keys(openDatesMap).sort() : []),
+    [openDatesMap]
+  );
+  const hasConfiguredOpenDates = openDateKeys.length > 0;
+
   const initialDate = useMemo(() => {
     const first = selectedDates[0];
     if (first && /^\d{4}-\d{2}-\d{2}$/.test(first)) {
       const [y, m] = first.split('-').map(Number);
+      return new Date(y, m - 1, 1);
+    }
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const nextOpen = openDateKeys.find((d) => d >= todayStr) || openDateKeys[0];
+    if (nextOpen && /^\d{4}-\d{2}-\d{2}$/.test(nextOpen)) {
+      const [y, m] = nextOpen.split('-').map(Number);
       return new Date(y, m - 1, 1);
     }
     const now = new Date();
@@ -40,6 +66,13 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
 
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
   const firstDayOffset = new Date(viewYear, viewMonth, 1).getDay();
+
+  const resolveDateSlots = (entry?: OpenDateEntry): StudioTimeSlot[] => {
+    if (!entry) return [];
+    if (!entry.slotIds || entry.slotIds.length === 0) return activeSlots;
+    const idSet = new Set(entry.slotIds);
+    return activeSlots.filter((s) => idSet.has(s.id));
+  };
 
   const goPrevMonth = () => {
     if (viewMonth === 0) {
@@ -64,6 +97,18 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
     if (selectedDates.includes(iso)) {
       onDatesChange(selectedDates.filter((d) => d !== iso));
       return;
+    }
+    if (restrictToOpenDates && hasConfiguredOpenDates) {
+      const entry = openDatesMap?.[iso];
+      if (!entry) {
+        setLimitHint(`${formatDateWithWeekday(iso)} 尚未由工坊管理員開放申請，請點選標示「開放可選」的日期。`);
+        return;
+      }
+      const dateSlots = resolveDateSlots(entry);
+      if (dateSlots.length === 0) {
+        setLimitHint(`${formatDateWithWeekday(iso)} 尚未分配可用開課時段，請選擇其他開放日子。`);
+        return;
+      }
     }
     if (selectedDates.length >= totalSessions) {
       setLimitHint(`已達設定總堂數（${totalSessions} 堂），請先取消已選日期或增加總堂數。`);
@@ -111,6 +156,31 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
         </div>
       </div>
 
+      {/* Legend when openDatesMap is provided */}
+      {hasConfiguredOpenDates && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-[#e0d8d3] rounded-lg px-3.5 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-[#70472d] font-medium">
+              <span className="w-3 h-3 rounded bg-[#e8ded8] border border-[#8c5e43] inline-block" />
+              管理員開放可申請日
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[#1b1c1c] font-medium">
+              <span className="w-3 h-3 rounded bg-[#8c5e43] inline-block" />
+              已選上課日
+            </span>
+            {restrictToOpenDates && (
+              <span className="inline-flex items-center gap-1.5 text-[#73594c]">
+                <Lock className="w-3 h-3" />
+                未開放日子暫不接受申請
+              </span>
+            )}
+          </div>
+          <span className="text-[#73594c] tabular-nums">
+            共 {openDateKeys.length} 個開放日
+          </span>
+        </div>
+      )}
+
       {/* Calendar Grid */}
       <div className="bg-white border border-[#e0d8d3] rounded-lg p-3.5 space-y-3">
         <div className="flex items-center justify-between">
@@ -136,14 +206,14 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
           </button>
         </div>
 
-        <div className="grid grid-cols-7 gap-1 text-center">
+        <div className="grid grid-cols-7 gap-1.5 text-center">
           {WEEKDAY_HEADERS.map((w) => (
             <div key={w} className="text-[11px] font-medium text-[#73594c] py-1">
               {w}
             </div>
           ))}
           {Array.from({ length: firstDayOffset }).map((_, idx) => (
-            <div key={`empty-${idx}`} className="h-9" />
+            <div key={`empty-${idx}`} className="h-11" />
           ))}
           {Array.from({ length: daysInMonth }, (_, idx) => {
             const day = idx + 1;
@@ -153,23 +223,55 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
             const selectedIdx = selectedDates.indexOf(iso);
             const isSelected = selectedIdx >= 0;
             const isToday = iso === todayIso;
+            const openEntry = openDatesMap?.[iso];
+            const dateSlots = resolveDateSlots(openEntry);
+            const isOpenDay = Boolean(openEntry) && dateSlots.length > 0;
+            const matchesSelectedSlot =
+              !selectedSlotId || !isOpenDay || dateSlots.some((s) => s.id === selectedSlotId);
+            const isBlocked = restrictToOpenDates && hasConfiguredOpenDates && !isOpenDay;
+
+            const tooltipParts: string[] = [];
+            if (isSelected) {
+              tooltipParts.push(`第 ${selectedIdx + 1} 堂 (${iso}) - 點擊取消`);
+            } else if (isOpenDay) {
+              tooltipParts.push(
+                `${iso} 開放申請（${dateSlots.map((s) => `${s.label} ${s.startTime}-${s.endTime}`).join('、')}）`
+              );
+              if (openEntry?.note) tooltipParts.push(`備註：${openEntry.note}`);
+            } else if (isBlocked) {
+              tooltipParts.push(`${iso} 尚未開放申請`);
+            } else {
+              tooltipParts.push(`選擇 ${iso}`);
+            }
+
             return (
               <button
                 key={iso}
                 type="button"
                 onClick={() => toggleDate(iso)}
-                className={`h-9 rounded-lg text-xs font-medium tabular-nums relative flex items-center justify-center transition-colors cursor-pointer ${
+                className={`h-11 rounded-lg text-xs font-medium tabular-nums relative flex flex-col items-center justify-center transition-colors ${
                   isSelected
-                    ? 'bg-[#8c5e43] text-white'
+                    ? 'bg-[#8c5e43] text-white cursor-pointer'
+                    : isOpenDay
+                    ? matchesSelectedSlot
+                      ? 'bg-[#e8ded8]/65 border border-[#8c5e43]/60 text-[#70472d] hover:bg-[#e8ded8] cursor-pointer'
+                      : 'bg-[#f6f3f2] border border-dashed border-[#8c5e43]/50 text-[#73594c] hover:bg-[#e8ded8]/60 cursor-pointer'
+                    : isBlocked
+                    ? 'bg-[#fcf9f8] text-[#b8afa9] cursor-not-allowed'
                     : isToday
-                    ? 'border border-[#8c5e43] text-[#70472d] bg-[#fcf9f8] hover:bg-[#e8ded8]/60'
-                    : 'text-[#1b1c1c] hover:bg-[#f6f3f2]'
+                    ? 'border border-[#8c5e43] text-[#70472d] bg-[#fcf9f8] hover:bg-[#e8ded8]/60 cursor-pointer'
+                    : 'text-[#1b1c1c] hover:bg-[#f6f3f2] cursor-pointer'
                 }`}
-                title={isSelected ? `第 ${selectedIdx + 1} 堂 (${iso}) - 點擊取消` : `選擇 ${iso}`}
+                title={tooltipParts.join(' · ')}
               >
-                <span>{day}</span>
+                <span className="leading-none">{day}</span>
+                {isOpenDay && !isSelected && (
+                  <span className="text-[9px] leading-none mt-1 opacity-85 truncate max-w-full px-1">
+                    {dateSlots.length}時段
+                  </span>
+                )}
                 {isSelected && (
-                  <span className="absolute top-0.5 right-1 text-[9px] leading-none opacity-85">
+                  <span className="absolute top-0.5 right-1 text-[9px] leading-none opacity-90">
                     {selectedIdx + 1}
                   </span>
                 )}
@@ -183,31 +285,53 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
 
       {/* Selected Dates Summary List */}
       <div className="space-y-1.5">
-        <span className="block text-xs font-medium text-[#51443d]">已選上課日期詳細清單（共 {selectedDates.length} 日）</span>
+        <span className="block text-xs font-medium text-[#51443d]">
+          已選上課日期詳細清單（共 {selectedDates.length} 日）
+        </span>
         {selectedDates.length === 0 ? (
-          <p className="text-xs text-[#73594c]">尚未於月曆選取任何上課日子。</p>
+          <p className="text-xs text-[#73594c]">
+            {hasConfiguredOpenDates
+              ? '請於上方月曆點選標示「開放可申請」的上課日子。'
+              : '尚未於月曆選取任何上課日子。'}
+          </p>
         ) : (
-          <div className="flex flex-wrap gap-2">
-            {selectedDates.map((iso, index) => (
-              <span
-                key={iso}
-                className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg bg-white border border-[#e0d8d3] text-xs text-[#1b1c1c] tabular-nums"
-              >
-                <span className="text-[#8c5e43] font-medium">第 {index + 1} 堂</span>
-                <span>{formatDateWithWeekday(iso)}</span>
-                <button
-                  type="button"
-                  onClick={() => toggleDate(iso)}
-                  className="w-4 h-4 rounded hover:bg-[#ffdad6]/60 text-[#73594c] hover:text-[#93000a] flex items-center justify-center cursor-pointer"
-                  aria-label={`移除 ${iso}`}
+          <div className="space-y-1.5">
+            {selectedDates.map((iso, index) => {
+              const entry = openDatesMap?.[iso];
+              const dateSlots = resolveDateSlots(entry);
+              return (
+                <div
+                  key={iso}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-[#e0d8d3] text-xs text-[#1b1c1c] tabular-nums"
                 >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[#8c5e43] font-medium">第 {index + 1} 堂</span>
+                    <span className="font-medium">{formatDateWithWeekday(iso)}</span>
+                    {entry && dateSlots.length > 0 && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#70472d] bg-[#f6f3f2] px-2 py-0.5 rounded border border-[#e0d8d3]">
+                        <Clock className="w-3 h-3" />
+                        開放：{dateSlots.map((s) => `${s.label} ${s.startTime}-${s.endTime}`).join(' / ')}
+                      </span>
+                    )}
+                    {entry?.note && (
+                      <span className="text-[11px] text-[#73594c]">· {entry.note}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleDate(iso)}
+                    className="w-6 h-6 rounded hover:bg-[#ffdad6]/60 text-[#73594c] hover:text-[#93000a] flex items-center justify-center cursor-pointer"
+                    aria-label={`移除 ${iso}`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
     </div>
   );
 };
+
