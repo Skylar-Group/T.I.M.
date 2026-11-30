@@ -9,6 +9,7 @@ import {
   Clock,
   Download,
   Edit3,
+  FileText,
   KeyRound,
   LogOut,
   MapPin,
@@ -19,6 +20,8 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { exportArtisanGuideToDocx } from '../utils/artisanGuideDocx';
+import { ArtisanGuideModal, ArtisanGuideSection } from './ArtisanGuideSection';
 import { formatFrontAuthError } from '../lib/firebase';
 import {
   artisanConfirmCourseProposal,
@@ -60,6 +63,7 @@ import { MediaPickerButton } from './MediaPickerButton';
 
 interface ArtisanPortalProps {
   activeArtisan: Artisan | null;
+  brandName?: string;
   onArtisanLogin: (artisan: Artisan) => void;
   onArtisanLogout: () => void;
   onExitToStorefront: () => void;
@@ -146,6 +150,7 @@ const ATTENDANCE_LABELS: Record<InstructorAttendanceStatus, string> = {
 
 export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
   activeArtisan,
+  brandName,
   onArtisanLogin,
   onArtisanLogout,
   onExitToStorefront,
@@ -153,6 +158,8 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
 }) => {
   // Auth UI state
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [showGuideModal, setShowGuideModal] = useState(false);
+  const [downloadingGuide, setDownloadingGuide] = useState(false);
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [regName, setRegName] = useState('');
@@ -165,7 +172,7 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
   const [authError, setAuthError] = useState('');
 
   // Portal workspace state
-  const [tab, setTab] = useState<'courses' | 'accounting' | 'profile'>('courses');
+  const [tab, setTab] = useState<'courses' | 'accounting' | 'profile' | 'guide'>('courses');
   const [loadingData, setLoadingData] = useState(false);
   const [myCourses, setMyCourses] = useState<Course[]>([]);
   const [mySessions, setMySessions] = useState<InstructorSessionRecord[]>([]);
@@ -712,7 +719,48 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
               </p>
             )}
           </form>
+
+          <div className="pt-4 border-t border-[#e0d8d3] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-[#fcf9f8] rounded-lg p-3.5">
+            <div className="space-y-0.5">
+              <p className="text-xs font-medium text-[#1b1c1c]">第一次使用導師系統？</p>
+              <p className="text-[11px] text-[#73594c]">
+                可先瀏覽從「職人登記」到「申請課堂」的完整圖文步驟或下載 Word 教學檔。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowGuideModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg border border-[#e0d8d3] bg-white text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/50 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                查看圖文教學
+              </button>
+              <button
+                type="button"
+                disabled={downloadingGuide}
+                onClick={async () => {
+                  setDownloadingGuide(true);
+                  try {
+                    await exportArtisanGuideToDocx({ brandName });
+                  } finally {
+                    setDownloadingGuide(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 h-9 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {downloadingGuide ? '產生中...' : '下載 Word (.docx)'}
+              </button>
+            </div>
+          </div>
         </div>
+
+        <ArtisanGuideModal
+          open={showGuideModal}
+          onClose={() => setShowGuideModal(false)}
+          brandName={brandName}
+        />
       </div>
     );
   }
@@ -899,6 +947,18 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
         >
           <User className="w-3.5 h-3.5" />
           個人簡介與 PIN 碼設定
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('guide')}
+          className={`inline-flex items-center gap-2 px-5 h-10 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+            tab === 'guide'
+              ? 'bg-[#8c5e43] text-white'
+              : 'bg-white border border-[#e0d8d3] text-[#73594c] hover:bg-[#e8ded8]/50'
+          }`}
+        >
+          <FileText className="w-3.5 h-3.5" />
+          操作教學手冊 (Word)
         </button>
       </div>
 
@@ -1438,6 +1498,8 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
             )}
           </div>
         </div>
+      ) : tab === 'guide' ? (
+        <ArtisanGuideSection brandName={brandName} />
       ) : (
         /* Profile & PIN Tab */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">

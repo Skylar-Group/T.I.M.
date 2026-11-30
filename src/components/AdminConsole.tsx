@@ -109,6 +109,8 @@ import { AdminAnalytics } from './AdminAnalytics';
 import { AdminCmsEditor } from './AdminCmsEditor';
 import { AdminCourseApprovalCalendar } from './AdminCourseApprovalCalendar';
 import { AdminOpenScheduleManager } from './AdminOpenScheduleManager';
+import { ArtisanGuideModal } from './ArtisanGuideSection';
+import { exportArtisanGuideToDocx } from '../utils/artisanGuideDocx';
 import { CalendarMultiDatePicker } from './CalendarMultiDatePicker';
 import {
   CleanNumberInput,
@@ -283,6 +285,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const backupFileRef = useRef<HTMLInputElement>(null);
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [backupNotice, setBackupNotice] = useState('');
+  const [showArtisanGuideModal, setShowArtisanGuideModal] = useState(false);
+  const [exportingArtisanGuide, setExportingArtisanGuide] = useState(false);
 
   const [editingMember, setEditingMember] = useState<{
     id?: string;
@@ -1825,6 +1829,30 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => setShowArtisanGuideModal(true)}
+                    className="inline-flex items-center gap-1.5 px-4 h-10 rounded-lg border border-[#e0d8d3] bg-white text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/50 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <FileText className="w-4 h-4" />
+                    導師操作手冊
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingArtisanGuide}
+                    onClick={async () => {
+                      setExportingArtisanGuide(true);
+                      try {
+                        await exportArtisanGuideToDocx({ brandName: siteContent.brandName });
+                      } finally {
+                        setExportingArtisanGuide(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 h-10 rounded-lg border border-[#8c5e43]/40 bg-[#fcf9f8] text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/60 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-4 h-4" />
+                    {exportingArtisanGuide ? '產生中...' : '下載導師教學 Word (.docx)'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setArtisanNewPin('');
                       setArtisanPinError('');
@@ -1846,7 +1874,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         order: artisans.length + 1,
                       });
                     }}
-                    className="inline-flex items-center gap-1.5 px-5 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-5 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-4 h-4" />
                     新增駐店導師
@@ -4740,6 +4768,12 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           </form>
         </div>
       )}
+
+      <ArtisanGuideModal
+        open={showArtisanGuideModal}
+        onClose={() => setShowArtisanGuideModal(false)}
+        brandName={siteContent.brandName}
+      />
     </div>
   );
 };

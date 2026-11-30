@@ -193,6 +193,7 @@ function AtelierApp() {
         ) : currentPage === 'artisan' ? (
           <ArtisanPortal
             activeArtisan={activeArtisan}
+            brandName={siteContent.brandName}
             onArtisanLogin={(art) => setActiveArtisan(art)}
             onArtisanLogout={() => setActiveArtisan(null)}
             onExitToStorefront={() => handleNavigate('home')}
