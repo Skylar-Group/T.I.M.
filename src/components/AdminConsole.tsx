@@ -107,6 +107,7 @@ import {
 import { AdminAccounting } from './AdminAccounting';
 import { AdminAnalytics } from './AdminAnalytics';
 import { AdminCmsEditor } from './AdminCmsEditor';
+import { AdminCourseApprovalCalendar } from './AdminCourseApprovalCalendar';
 import { AdminOpenScheduleManager } from './AdminOpenScheduleManager';
 import { CalendarMultiDatePicker } from './CalendarMultiDatePicker';
 import {
@@ -256,7 +257,9 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   );
 
   // Sub-modals & forms
-  const [catalogSubTab, setCatalogSubTab] = useState<'courses' | 'schedule' | 'gallery'>('courses');
+  const [catalogSubTab, setCatalogSubTab] = useState<
+    'courses' | 'approval_calendar' | 'schedule' | 'gallery'
+  >('courses');
   const [editingCourse, setEditingCourse] = useState<Partial<Course> | null>(null);
   const [requireArtisanConfirmAfterEdit, setRequireArtisanConfirmAfterEdit] = useState(true);
   const [editingArtisan, setEditingArtisan] = useState<Partial<Artisan> | null>(null);
@@ -986,6 +989,18 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 />
                 <button
                   type="button"
+                  onClick={() => setCatalogSubTab('approval_calendar')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 h-10 rounded-lg border text-xs font-medium cursor-pointer ${
+                    catalogSubTab === 'approval_calendar'
+                      ? 'border-[#8c5e43] bg-[#e8ded8] text-[#70472d]'
+                      : 'border-[#e0d8d3] bg-white text-[#70472d] hover:bg-[#e8ded8]/50'
+                  }`}
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  每月課表及審批總覽
+                </button>
+                <button
+                  type="button"
                   onClick={() => setCatalogSubTab('schedule')}
                   className={`inline-flex items-center gap-1.5 px-3.5 h-10 rounded-lg border text-xs font-medium cursor-pointer ${
                     catalogSubTab === 'schedule'
@@ -1129,6 +1144,14 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   }`,
                 },
                 {
+                  k: 'approval_calendar',
+                  l: `每月課表及審批總覽 (${
+                    courses.filter((x) => getCourseApprovalStatus(x) === 'pending_admin').length
+                  } 待批 / ${
+                    courses.filter((x) => getCourseApprovalStatus(x) === 'approved').length
+                  } 已批)`,
+                },
+                {
                   k: 'schedule',
                   l: `開放開課月曆及時段 (${Object.keys(studioOpenSchedule.openDates).length} 日開放)`,
                 },
@@ -1148,6 +1171,28 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 </button>
               ))}
             </div>
+
+            {catalogSubTab === 'approval_calendar' && (
+              <AdminCourseApprovalCalendar
+                courses={courses}
+                studioOpenSchedule={studioOpenSchedule}
+                onReviewCourse={(course, requireConfirm) => {
+                  setRequireArtisanConfirmAfterEdit(requireConfirm);
+                  setEditingCourse(course);
+                }}
+                onQuickTransitionStatus={async (course, nextStatus, reviewNote, isVisible) => {
+                  await saveCourse({
+                    ...course,
+                    approvalStatus: nextStatus,
+                    isVisible,
+                    lastEditedByRole: 'admin',
+                    reviewNote,
+                  });
+                  setCourses(await fetchCourses());
+                  await onCatalogRefresh();
+                }}
+              />
+            )}
 
             {catalogSubTab === 'schedule' && (
               <AdminOpenScheduleManager

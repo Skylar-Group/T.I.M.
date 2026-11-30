@@ -30,6 +30,11 @@ import {
   calculateTimeRangeDisplay,
   formatDateWithWeekday,
 } from '../utils/scheduleUtils';
+import {
+  getHkLunarLabel,
+  getHkPublicHoliday,
+  getHkPublicHolidaysForMonth,
+} from '../utils/hkCalendar';
 
 interface AdminOpenScheduleManagerProps {
   schedule: StudioOpenSchedule;
@@ -69,6 +74,15 @@ function resolveCourseApprovalStatus(course: Course): CourseApprovalStatus {
   return course.isVisible ? 'approved' : 'pending_admin';
 }
 
+interface MultiDateBatchRecord {
+  id: string;
+  dates: string[];
+  slotLabels: string[];
+  action: 'apply' | 'remove' | 'close';
+  behavior?: 'merge' | 'replace';
+  previousSnapshots: Record<string, OpenDateEntry | undefined>;
+}
+
 const WEEKDAY_HEADERS = ['日', '一', '二', '三', '四', '五', '六'];
 
 export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> = ({
@@ -98,6 +112,7 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
   const [multiSlotIds, setMultiSlotIds] = useState<string[]>([]);
   const [multiApplyBehavior, setMultiApplyBehavior] = useState<'merge' | 'replace'>('merge');
   const [multiDateNote, setMultiDateNote] = useState('');
+  const [multiBatchHistory, setMultiBatchHistory] = useState<MultiDateBatchRecord[]>([]);
 
   const coursesByDate = useMemo(() => {
     const map: Record<string, Course[]> = {};
@@ -136,6 +151,10 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
   const openInCurrentMonth = useMemo(
     () => Object.keys(draft.openDates).filter((d) => d.startsWith(currentMonthPrefix)).sort(),
     [draft.openDates, currentMonthPrefix]
+  );
+  const monthHolidays = useMemo(
+    () => getHkPublicHolidaysForMonth(viewYear, viewMonth),
+    [viewYear, viewMonth]
   );
 
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
@@ -262,7 +281,9 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
     );
   };
 
-  const handleMultiSelectMonthPreset = (preset: 'weekends' | 'weekdays' | 'open_in_month' | 'clear') => {
+  const handleMultiSelectMonthPreset = (
+    preset: 'weekends' | 'weekdays' | 'open_in_month' | 'hk_holidays' | 'clear'
+  ) => {
     if (preset === 'clear') {
       setMultiSelectedDates([]);
       return;
@@ -275,6 +296,10 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
       )}`;
       if (preset === 'open_in_month') {
         if (draft.openDates[iso]) collected.add(iso);
+        continue;
+      }
+      if (preset === 'hk_holidays') {
+        if (getHkPublicHoliday(iso)) collected.add(iso);
         continue;
       }
       if (iso < todayIso) continue;
@@ -291,10 +316,19 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
     if (multiSelectedDates.length === 0 || validMultiSlotIds.length === 0) return;
     const trimmedNote = multiDateNote.trim();
     const allActiveIds = activeSlots.map((s) => s.id);
+    const appliedDates = [...multiSelectedDates];
+    const previousSnapshots: Record<string, OpenDateEntry | undefined> = {};
+
+    for (const iso of appliedDates) {
+      const existing = draft.openDates[iso];
+      previousSnapshots[iso] = existing
+        ? { slotIds: [...(existing.slotIds || [])], note: existing.note }
+        : undefined;
+    }
 
     updateDraft((prev) => {
       const next = { ...prev.openDates };
-      for (const iso of multiSelectedDates) {
+      for (const iso of appliedDates) {
         const existing = next[iso];
         if (!existing) {
           next[iso] = {
@@ -319,12 +353,29 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
       return { ...prev, openDates: next };
     });
 
-    const slotNames = activeSlots
+    const slotLabelList = activeSlots
       .filter((s) => validMultiSlotIds.includes(s.id))
-      .map((s) => s.label)
-      .join('、');
+      .map((s) => s.label);
+
+    const nextGroupNumber = multiBatchHistory.length + 1;
+    setMultiBatchHistory((prev) => [
+      ...prev,
+      {
+        id: `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        dates: appliedDates,
+        slotLabels: slotLabelList,
+        action: 'apply',
+        behavior: multiApplyBehavior,
+        previousSnapshots,
+      },
+    ]);
+
+    // Clear selected dates so the admin can immediately pick the next group of dates
+    // while keeping the selected time slot(s) checked for repeating the same time slot!
+    setMultiSelectedDates([]);
+
     setSaveFeedback(
-      `已將「${slotNames}」套用至所選 ${multiSelectedDates.length} 個日子（記得點擊右上角「儲存月曆與時段設定」寫入雲端）`
+      `第 ${nextGroupNumber} 組已套用（${appliedDates.length} 日 · ${slotLabelList.join('、')}）。現在可直接於月曆再選下一組日子以相同時段（或改選其他時段）開放！`
     );
   };
 
@@ -332,10 +383,19 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
     if (multiSelectedDates.length === 0 || validMultiSlotIds.length === 0) return;
     const allActiveIds = activeSlots.map((s) => s.id);
     const removeSet = new Set(validMultiSlotIds);
+    const targetDates = [...multiSelectedDates];
+    const previousSnapshots: Record<string, OpenDateEntry | undefined> = {};
+
+    for (const iso of targetDates) {
+      const existing = draft.openDates[iso];
+      previousSnapshots[iso] = existing
+        ? { slotIds: [...(existing.slotIds || [])], note: existing.note }
+        : undefined;
+    }
 
     updateDraft((prev) => {
       const next = { ...prev.openDates };
-      for (const iso of multiSelectedDates) {
+      for (const iso of targetDates) {
         const existing = next[iso];
         if (!existing) continue;
         const baseIds =
@@ -353,21 +413,85 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
       return { ...prev, openDates: next };
     });
 
+    const slotLabelList = activeSlots
+      .filter((s) => validMultiSlotIds.includes(s.id))
+      .map((s) => s.label);
+
+    const nextGroupNumber = multiBatchHistory.length + 1;
+    setMultiBatchHistory((prev) => [
+      ...prev,
+      {
+        id: `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        dates: targetDates,
+        slotLabels: slotLabelList,
+        action: 'remove',
+        previousSnapshots,
+      },
+    ]);
+    setMultiSelectedDates([]);
+
     setSaveFeedback(
-      `已從所選 ${multiSelectedDates.length} 個日子移除勾選時段（若該日已無開放時段則自動設為未開放；記得按儲存）`
+      `第 ${nextGroupNumber} 組已從 ${targetDates.length} 個日子移除勾選時段，您可繼續選取下一組日子。`
     );
   };
 
   const handleCloseMultiDates = () => {
     if (multiSelectedDates.length === 0) return;
+    const targetDates = [...multiSelectedDates];
+    const previousSnapshots: Record<string, OpenDateEntry | undefined> = {};
+
+    for (const iso of targetDates) {
+      const existing = draft.openDates[iso];
+      previousSnapshots[iso] = existing
+        ? { slotIds: [...(existing.slotIds || [])], note: existing.note }
+        : undefined;
+    }
+
     updateDraft((prev) => {
       const next = { ...prev.openDates };
-      for (const iso of multiSelectedDates) {
+      for (const iso of targetDates) {
         delete next[iso];
       }
       return { ...prev, openDates: next };
     });
-    setSaveFeedback(`已關閉所選 ${multiSelectedDates.length} 個日子的開課申請（記得按儲存）`);
+
+    const nextGroupNumber = multiBatchHistory.length + 1;
+    setMultiBatchHistory((prev) => [
+      ...prev,
+      {
+        id: `batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        dates: targetDates,
+        slotLabels: ['整日關閉'],
+        action: 'close',
+        previousSnapshots,
+      },
+    ]);
+    setMultiSelectedDates([]);
+    setSaveFeedback(`第 ${nextGroupNumber} 組已關閉 ${targetDates.length} 個日子，您可繼續選取下一組日子。`);
+  };
+
+  const handleUndoBatchRecord = (batchId: string) => {
+    const target = multiBatchHistory.find((b) => b.id === batchId);
+    if (!target) return;
+
+    updateDraft((prev) => {
+      const next = { ...prev.openDates };
+      for (const iso of target.dates) {
+        const snapshot = target.previousSnapshots[iso];
+        if (snapshot === undefined) {
+          delete next[iso];
+        } else {
+          next[iso] = {
+            slotIds: [...snapshot.slotIds],
+            note: snapshot.note || '',
+          };
+        }
+      }
+      return { ...prev, openDates: next };
+    });
+
+    setMultiBatchHistory((prev) => prev.filter((b) => b.id !== batchId));
+    setSaveFeedback(`已撤銷該組對 ${target.dates.length} 個日子的設定。`);
   };
 
   const handleBulkOpenMonth = (mode: 'weekends' | 'weekdays' | 'all_future' | 'clear') => {
@@ -454,8 +578,9 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
       const saved = await saveStudioOpenSchedule(draft, adminName);
       setDraft(saved);
       setDirty(false);
+      setMultiBatchHistory([]);
       onSaved(saved);
-      setSaveFeedback('已儲存開放開課月曆與時段設置！導師登入申請課程時將即時看到最新開放安排。');
+      setSaveFeedback('已儲存開放開課月曆與時段設置！導師登入申請課程時將即時看到最新開放安排，您亦可繼續選取下一組日子設定。');
     } catch (err) {
       setSaveFeedback(
         `儲存失敗：${err instanceof Error ? err.message : '無法寫入雲端資料庫，請稍後再試'}`
@@ -809,6 +934,15 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
               >
                 + 勾選本月已開放日子
               </button>
+              {monthHolidays.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleMultiSelectMonthPreset('hk_holidays')}
+                  className="px-3 h-8 rounded-lg bg-[#fff5f4] border border-[#ba1a1a]/35 text-[#93000a] hover:bg-[#ffdad6]/50 cursor-pointer"
+                >
+                  + 勾選本月公眾假期 ({monthHolidays.length})
+                </button>
+              )}
               {multiSelectedDates.length > 0 && (
                 <button
                   type="button"
@@ -825,39 +959,105 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
           </div>
         )}
 
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          {/* Monthly Grid */}
-          <div className="xl:col-span-7 bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-4 space-y-4">
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={goPrevMonth}
-                className="w-9 h-9 rounded-lg bg-white border border-[#e0d8d3] flex items-center justify-center text-[#51443d] hover:bg-[#e8ded8]/50 cursor-pointer"
-                aria-label="上個月"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <span className="text-base font-serif font-medium text-[#1b1c1c] tabular-nums">
-                {viewYear} 年 {viewMonth + 1} 月
-              </span>
-              <button
-                type="button"
-                onClick={goNextMonth}
-                className="w-9 h-9 rounded-lg bg-white border border-[#e0d8d3] flex items-center justify-center text-[#51443d] hover:bg-[#e8ded8]/50 cursor-pointer"
-                aria-label="下個月"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
+        {/* Expanded Full-Width Monthly Grid + HK Holiday Legend */}
+        <div className="space-y-6">
+          <div className="w-full bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={goPrevMonth}
+                  className="w-9 h-9 rounded-lg bg-white border border-[#e0d8d3] flex items-center justify-center text-[#51443d] hover:bg-[#e8ded8]/50 cursor-pointer"
+                  aria-label="上個月"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="text-lg font-serif font-medium text-[#1b1c1c] tabular-nums px-2">
+                  {viewYear} 年 {viewMonth + 1} 月（香港日曆）
+                </span>
+                <button
+                  type="button"
+                  onClick={goNextMonth}
+                  className="w-9 h-9 rounded-lg bg-white border border-[#e0d8d3] flex items-center justify-center text-[#51443d] hover:bg-[#e8ded8]/50 cursor-pointer"
+                  aria-label="下個月"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                {(viewYear !== Number(todayIso.slice(0, 4)) ||
+                  viewMonth !== Number(todayIso.slice(5, 7)) - 1) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      setViewYear(now.getFullYear());
+                      setViewMonth(now.getMonth());
+                    }}
+                    className="px-2.5 h-8 rounded-lg bg-white border border-[#e0d8d3] text-xs text-[#70472d] hover:bg-[#e8ded8]/40 cursor-pointer"
+                  >
+                    回到本月
+                  </button>
+                )}
+              </div>
+
+              {/* Legend */}
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#51443d]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded bg-[#ffdad6] border border-[#ba1a1a]/50 inline-block" />
+                  <span className="text-[#93000a] font-medium">香港公眾假期／星期日</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded bg-[#e8ded8] border border-[#8c5e43] inline-block" />
+                  <span>已開放申請（顯示可開課時段）</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-3 h-3 rounded bg-[#8c5e43] inline-block" />
+                  <span>{calendarSelectionMode === 'multi' ? '已勾選批次日期' : '目前查閱日期'}</span>
+                </span>
+              </div>
+            </div>
+
+            {/* Month HK Public Holidays Summary Strip */}
+            <div className="bg-white border border-[#e0d8d3] rounded-lg px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-medium text-[#93000a] shrink-0">本月香港公眾假期：</span>
+              {monthHolidays.length === 0 ? (
+                <span className="text-[#73594c]">
+                  本月無額外法定節日公眾假期（星期日均為香港公眾假期）
+                </span>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  {monthHolidays.map((h) => (
+                    <button
+                      key={h.date}
+                      type="button"
+                      onClick={() => handleDayClick(h.date)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#fff5f4] border border-[#ba1a1a]/30 text-[#93000a] hover:bg-[#ffdad6]/60 cursor-pointer tabular-nums text-[11px]"
+                      title={`點擊跳至查閱 ${h.date}（${h.name}）`}
+                    >
+                      <span className="font-medium">{h.date.slice(5).replace('-', '/')}</span>
+                      <span>{h.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-7 gap-2 text-center">
-              {WEEKDAY_HEADERS.map((w) => (
-                <div key={w} className="text-xs font-medium text-[#73594c] py-1">
-                  {w}
+              {WEEKDAY_HEADERS.map((w, idx) => (
+                <div
+                  key={w}
+                  className={`text-xs font-medium py-1.5 rounded ${
+                    idx === 0
+                      ? 'text-[#ba1a1a] bg-[#fff5f4]'
+                      : idx === 6
+                      ? 'text-[#70472d] bg-[#f6f3f2]'
+                      : 'text-[#73594c]'
+                  }`}
+                >
+                  {idx === 0 ? '日（公眾假期）' : w}
                 </div>
               ))}
               {Array.from({ length: firstDayOffset }).map((_, idx) => (
-                <div key={`empty-${idx}`} className="h-16" />
+                <div key={`empty-${idx}`} className="min-h-[120px]" />
               ))}
               {Array.from({ length: daysInMonth }, (_, idx) => {
                 const day = idx + 1;
@@ -869,13 +1069,20 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
                 const isFocused = selectedDate === iso;
                 const isToday = iso === todayIso;
                 const isPast = iso < todayIso;
+                const dayOfWeek = new Date(viewYear, viewMonth, day).getDay();
+                const isSunday = dayOfWeek === 0;
+                const hkHoliday = getHkPublicHoliday(iso);
+                const isHolidayOrSunday = isSunday || Boolean(hkHoliday);
+                const lunar = getHkLunarLabel(iso);
 
                 const effectiveIds = entry
                   ? entry.slotIds && entry.slotIds.length > 0
                     ? entry.slotIds
                     : activeSlots.map((s) => s.id)
                   : [];
-                const slotsOnDay = activeSlots.filter((s) => effectiveIds.includes(s.id));
+                const slotsOnDay = activeSlots
+                  .filter((s) => effectiveIds.includes(s.id))
+                  .sort((a, b) => a.startTime.localeCompare(b.startTime));
                 const coursesOnDay = coursesByDate[iso] || [];
 
                 const isMultiSelected =
@@ -883,12 +1090,19 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
                 const isHighlighted =
                   calendarSelectionMode === 'multi' ? isMultiSelected : isFocused;
 
+                const isDarkFilled = isOpen && (isHighlighted || isMultiSelected);
+
                 return (
                   <button
                     key={iso}
                     type="button"
                     onClick={() => handleDayClick(iso)}
-                    className={`h-16 rounded-lg p-1.5 text-left flex flex-col justify-between transition-all cursor-pointer border ${
+                    title={
+                      hkHoliday
+                        ? `${iso} · 香港公眾假期：${hkHoliday.name}${lunar.fullLabel ? ` · ${lunar.fullLabel}` : ''}`
+                        : `${iso}${lunar.fullLabel ? ` · ${lunar.fullLabel}` : ''}`
+                    }
+                    className={`min-h-[120px] rounded-lg p-2 text-left flex flex-col justify-start gap-1.5 transition-all cursor-pointer border ${
                       isMultiSelected
                         ? isOpen
                           ? 'bg-[#70472d] text-white border-[#70472d] ring-2 ring-[#8c5e43]/40'
@@ -896,31 +1110,56 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
                         : isOpen
                         ? isHighlighted
                           ? 'bg-[#8c5e43] text-white border-[#70472d] ring-2 ring-[#8c5e43]/30'
+                          : hkHoliday
+                          ? 'bg-[#f4e4de] text-[#1b1c1c] border-[#ba1a1a]/45 hover:bg-[#ebd5cd]'
                           : 'bg-[#e8ded8]/80 text-[#1b1c1c] border-[#8c5e43]/60 hover:bg-[#e8ded8]'
                         : isHighlighted
-                        ? 'bg-white text-[#1b1c1c] border-[#8c5e43] ring-2 ring-[#8c5e43]/20'
+                        ? hkHoliday
+                          ? 'bg-[#fff5f4] text-[#1b1c1c] border-[#ba1a1a] ring-2 ring-[#ba1a1a]/25'
+                          : 'bg-white text-[#1b1c1c] border-[#8c5e43] ring-2 ring-[#8c5e43]/20'
+                        : hkHoliday
+                        ? isPast
+                          ? 'bg-[#fff7f6]/70 text-[#8a6e6c] border-[#ba1a1a]/25 hover:bg-[#fff5f4]'
+                          : 'bg-[#fff5f4] text-[#1b1c1c] border-[#ba1a1a]/35 hover:bg-[#ffdad6]/40'
                         : isPast
                         ? 'bg-[#f6f3f2]/70 text-[#8a807a] border-[#e0d8d3]/60 hover:bg-white'
+                        : isSunday
+                        ? 'bg-[#fdf8f7] text-[#1b1c1c] border-[#e0d8d3] hover:bg-[#fff5f4]'
                         : 'bg-white text-[#1b1c1c] border-[#e0d8d3] hover:bg-[#f6f3f2]'
                     }`}
                   >
-                    <div className="flex items-center justify-between w-full gap-1">
-                      <span
-                        className={`text-xs font-medium tabular-nums ${
-                          isToday && !(isOpen && isHighlighted) && !(isMultiSelected && isOpen)
-                            ? 'text-[#8c5e43] underline underline-offset-2'
-                            : ''
-                        }`}
-                      >
-                        {day}
-                      </span>
-                      <div className="flex items-center gap-1">
+                    <div className="flex items-start justify-between w-full gap-1">
+                      <div className="flex items-baseline gap-1.5 min-w-0">
+                        <span
+                          className={`text-sm font-semibold tabular-nums leading-none ${
+                            isDarkFilled
+                              ? 'text-white'
+                              : isHolidayOrSunday
+                              ? 'text-[#ba1a1a]'
+                              : ''
+                          } ${isToday && !isDarkFilled ? 'underline underline-offset-2' : ''}`}
+                        >
+                          {day}
+                        </span>
+                        {lunar.shortLabel && (
+                          <span
+                            className={`text-[10px] leading-none truncate ${
+                              isDarkFilled
+                                ? 'text-white/80'
+                                : isHolidayOrSunday
+                                ? 'text-[#ba1a1a]/80'
+                                : 'text-[#8a807a]'
+                            }`}
+                          >
+                            {lunar.shortLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
                         {isMultiSelected && (
                           <span
                             className={`w-4 h-4 rounded flex items-center justify-center ${
-                              isOpen
-                                ? 'bg-white text-[#70472d]'
-                                : 'bg-[#8c5e43] text-white'
+                              isOpen ? 'bg-white text-[#70472d]' : 'bg-[#8c5e43] text-white'
                             }`}
                           >
                             <Check className="w-3 h-3" />
@@ -928,8 +1167,8 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
                         )}
                         {isOpen && (
                           <span
-                            className={`text-[10px] px-1.5 rounded tabular-nums ${
-                              isHighlighted || isMultiSelected
+                            className={`text-[10px] px-1.5 py-0.5 rounded leading-none tabular-nums ${
+                              isDarkFilled
                                 ? 'bg-white/20 text-white'
                                 : 'bg-white text-[#70472d] border border-[#8c5e43]/30'
                             }`}
@@ -940,32 +1179,82 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
                       </div>
                     </div>
 
-                    <div className="w-full overflow-hidden">
+                    {/* Hong Kong Public Holiday Ribbon */}
+                    {hkHoliday && (
+                      <div
+                        className={`w-full rounded px-1.5 py-0.5 text-[10px] font-medium leading-tight truncate ${
+                          isDarkFilled
+                            ? 'bg-white/20 text-white border border-white/30'
+                            : 'bg-[#ffdad6]/85 text-[#93000a] border border-[#ba1a1a]/30'
+                        }`}
+                      >
+                        {hkHoliday.shortName}
+                      </div>
+                    )}
+
+                    <div className="w-full flex-1 flex flex-col justify-between gap-1 overflow-hidden">
                       {isOpen ? (
-                        <p
-                          className={`text-[10px] leading-tight truncate tabular-nums ${
-                            isHighlighted || isMultiSelected ? 'text-white/95' : 'text-[#70472d]'
-                          }`}
-                        >
-                          {slotsOnDay.length > 0 ? `${slotsOnDay.length} 時段` : '未選時段'}
-                          {coursesOnDay.length > 0 ? ` · ${coursesOnDay.length} 課` : ''}
-                        </p>
+                        <>
+                          {slotsOnDay.length > 0 ? (
+                            <div className="space-y-1 w-full">
+                              {slotsOnDay.map((slot) => (
+                                <div
+                                  key={slot.id}
+                                  title={`${slot.label}（${slot.startTime}-${slot.endTime}）`}
+                                  className={`w-full rounded px-1.5 py-0.5 text-[10px] leading-tight flex items-center justify-between gap-1.5 overflow-hidden ${
+                                    isDarkFilled
+                                      ? 'bg-white/15 text-white'
+                                      : 'bg-white/95 text-[#70472d] border border-[#8c5e43]/25'
+                                  }`}
+                                >
+                                  <span className="tabular-nums font-medium shrink-0">
+                                    {slot.startTime}-{slot.endTime}
+                                  </span>
+                                  <span className="truncate text-[10px] opacity-90">
+                                    {slot.label}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p
+                              className={`text-[10px] leading-tight tabular-nums ${
+                                isDarkFilled ? 'text-white/90' : 'text-[#70472d]'
+                              }`}
+                            >
+                              未選時段
+                            </p>
+                          )}
+                          {coursesOnDay.length > 0 && (
+                            <p
+                              className={`text-[10px] leading-tight truncate tabular-nums pt-0.5 ${
+                                isDarkFilled ? 'text-white/95' : 'text-[#51443d]'
+                              }`}
+                            >
+                              已排 {coursesOnDay.length} 課
+                            </p>
+                          )}
+                        </>
                       ) : (
-                        <p
-                          className={`text-[10px] truncate tabular-nums ${
-                            isMultiSelected
-                              ? 'text-[#70472d] font-medium'
+                        <div className="mt-auto">
+                          <p
+                            className={`text-[10px] truncate tabular-nums ${
+                              isMultiSelected
+                                ? 'text-[#70472d] font-medium'
+                                : coursesOnDay.length > 0
+                                ? 'text-[#70472d]'
+                                : hkHoliday
+                                ? 'text-[#93000a]/75'
+                                : 'text-[#9b908a]'
+                            }`}
+                          >
+                            {isMultiSelected
+                              ? '已勾選待套用'
                               : coursesOnDay.length > 0
-                              ? 'text-[#70472d]'
-                              : 'text-[#9b908a]'
-                          }`}
-                        >
-                          {isMultiSelected
-                            ? '已勾選待套用'
-                            : coursesOnDay.length > 0
-                            ? `未開放 · ${coursesOnDay.length} 課`
-                            : '未開放'}
-                        </p>
+                              ? `未開放 · ${coursesOnDay.length} 課`
+                              : '未開放'}
+                          </p>
+                        </div>
                       )}
                     </div>
                   </button>
@@ -974,385 +1263,543 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
             </div>
           </div>
 
-          {/* Right Panel: Selected Date Inspector OR Multi-Date Same-Slot Batch Panel */}
-          <div className="xl:col-span-5 bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-5 space-y-4">
+          {/* Below-Calendar Panel: Selected Date Inspector OR Multi-Date Same-Slot Batch Panel */}
+          <div className="w-full bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-5">
             {calendarSelectionMode === 'multi' ? (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e0d8d3] pb-3">
-                  <div>
-                    <p className="text-[11px] text-[#73594c]">多日批次開放時段</p>
-                    <h5 className="text-lg font-serif text-[#1b1c1c] tabular-nums">
-                      已點選 {multiSelectedDates.length} 個不同日子
-                    </h5>
-                  </div>
-                  {multiSelectedDates.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setMultiSelectedDates([])}
-                      className="px-3 h-8 rounded-lg bg-white border border-[#e0d8d3] text-xs text-[#73594c] hover:bg-[#f6f3f2] cursor-pointer"
-                    >
-                      清空已選日子
-                    </button>
-                  )}
-                </div>
-
-                {/* Selected Dates Preview */}
-                {multiSelectedDates.length === 0 ? (
-                  <div className="bg-white border border-[#e0d8d3] rounded-lg p-4 text-xs text-[#51443d] leading-relaxed">
-                    請在左側月曆點選多個想要開放相同時段的日期（點選僅勾選日子，可跨月份選取）。選好日子後，於下方選擇要同步開放的時段即可一次套用。
-                  </div>
-                ) : (
-                  <div className="bg-white border border-[#e0d8d3] rounded-lg p-3 space-y-2">
-                    <p className="text-[11px] font-medium text-[#73594c]">已選日期清單：</p>
-                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                      {multiSelectedDates.map((iso) => {
-                        const alreadyOpen = Boolean(draft.openDates[iso]);
-                        return (
-                          <button
-                            key={iso}
-                            type="button"
-                            onClick={() =>
-                              setMultiSelectedDates((prev) => prev.filter((d) => d !== iso))
-                            }
-                            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] tabular-nums border cursor-pointer transition-colors ${
-                              alreadyOpen
-                                ? 'bg-[#e8ded8]/70 border-[#8c5e43]/40 text-[#70472d] hover:bg-[#e8ded8]'
-                                : 'bg-[#fcf9f8] border-[#e0d8d3] text-[#1b1c1c] hover:bg-[#f6f3f2]'
-                            }`}
-                            title="點擊移除此日期"
-                          >
-                            <span>{iso}</span>
-                            <span className="text-[10px] opacity-75">
-                              {alreadyOpen ? '已開' : '未開'}
-                            </span>
-                            <X className="w-3 h-3 opacity-70" />
-                          </button>
-                        );
-                      })}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-7 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e0d8d3] pb-3">
+                    <div>
+                      <p className="text-[11px] text-[#73594c] tabular-nums">
+                        可連續分組設定 · 正在編輯第 {multiBatchHistory.length + 1} 組
+                      </p>
+                      <h5 className="text-lg font-serif text-[#1b1c1c] tabular-nums">
+                        已點選 {multiSelectedDates.length} 個日子
+                      </h5>
                     </div>
-                  </div>
-                )}
-
-                {/* Slot Picker */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-medium text-[#51443d]">
-                      選擇要同步開放的同一個（或多組）時段：
-                    </p>
-                    {activeSlots.length > 1 && (
+                    {multiSelectedDates.length > 0 && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setMultiSlotIds(
-                            validMultiSlotIds.length === activeSlots.length
-                              ? []
-                              : activeSlots.map((s) => s.id)
-                          )
-                        }
-                        className="text-[11px] text-[#70472d] hover:underline cursor-pointer"
+                        onClick={() => setMultiSelectedDates([])}
+                        className="px-3 h-8 rounded-lg bg-white border border-[#e0d8d3] text-xs text-[#73594c] hover:bg-[#f6f3f2] cursor-pointer"
                       >
-                        {validMultiSlotIds.length === activeSlots.length ? '取消全選' : '全選時段'}
+                        清空目前勾選
                       </button>
                     )}
                   </div>
 
-                  {activeSlots.length === 0 ? (
-                    <p className="text-xs text-[#ba1a1a]">
-                      尚未啟用任何工坊時段，請先於上方步驟 1 新增或啟用開課時段。
-                    </p>
+                  {/* Selected Dates Preview */}
+                  {multiSelectedDates.length === 0 ? (
+                    <div className="bg-white border border-[#e0d8d3] rounded-lg p-4 text-xs text-[#51443d] leading-relaxed">
+                      {multiBatchHistory.length > 0
+                        ? '剛才該組日子已套用至月曆！請直接在上方月曆點選下一組不同日期，下方已保留您上次勾選的時段，亦可改選其他時段後再次提交。'
+                        : '請在上方月曆點選一組想要開放相同時段的日期（點選僅勾選日子，可跨月份選取），接著於下方勾選時段並提交；提交後即可再選下一組日子重複操作。'}
+                    </div>
                   ) : (
-                    <div className="space-y-2">
-                      {activeSlots.map((slot) => {
-                        const checked = validMultiSlotIds.includes(slot.id);
-                        const calc = calculateTimeRangeDisplay(slot.startTime, slot.endTime);
-                        return (
-                          <label
-                            key={slot.id}
-                            className={`flex items-center justify-between gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
-                              checked
-                                ? 'bg-white border-[#8c5e43] text-[#1b1c1c]'
-                                : 'bg-[#f6f3f2]/60 border-[#e0d8d3] text-[#73594c]'
-                            }`}
+                    <div className="bg-white border border-[#e0d8d3] rounded-lg p-3 space-y-2">
+                      <p className="text-[11px] font-medium text-[#73594c]">本組已選日期清單：</p>
+                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {multiSelectedDates.map((iso) => {
+                          const alreadyOpen = Boolean(draft.openDates[iso]);
+                          const hol = getHkPublicHoliday(iso);
+                          return (
+                            <button
+                              key={iso}
+                              type="button"
+                              onClick={() =>
+                                setMultiSelectedDates((prev) => prev.filter((d) => d !== iso))
+                              }
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] tabular-nums border cursor-pointer transition-colors ${
+                                hol
+                                  ? 'bg-[#fff5f4] border-[#ba1a1a]/35 text-[#93000a] hover:bg-[#ffdad6]/60'
+                                  : alreadyOpen
+                                  ? 'bg-[#e8ded8]/70 border-[#8c5e43]/40 text-[#70472d] hover:bg-[#e8ded8]'
+                                  : 'bg-[#fcf9f8] border-[#e0d8d3] text-[#1b1c1c] hover:bg-[#f6f3f2]'
+                              }`}
+                              title="點擊移除此日期"
+                            >
+                              <span>{iso}</span>
+                              {hol && <span className="text-[10px] font-medium">{hol.shortName}</span>}
+                              <span className="text-[10px] opacity-75">
+                                {alreadyOpen ? '已開' : '未開'}
+                              </span>
+                              <X className="w-3 h-3 opacity-70" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Slot Picker */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-[#51443d]">
+                        選擇此組日子要開放的時段（提交後將保留方便下一組沿用）：
+                      </p>
+                      {activeSlots.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMultiSlotIds(
+                              validMultiSlotIds.length === activeSlots.length
+                                ? []
+                                : activeSlots.map((s) => s.id)
+                            )
+                          }
+                          className="text-[11px] text-[#70472d] hover:underline cursor-pointer shrink-0"
+                        >
+                          {validMultiSlotIds.length === activeSlots.length ? '取消全選' : '全選時段'}
+                        </button>
+                      )}
+                    </div>
+
+                    {activeSlots.length === 0 ? (
+                      <p className="text-xs text-[#ba1a1a]">
+                        尚未啟用任何工坊時段，請先於上方步驟 1 新增或啟用開課時段。
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {activeSlots.map((slot) => {
+                          const checked = validMultiSlotIds.includes(slot.id);
+                          const calc = calculateTimeRangeDisplay(slot.startTime, slot.endTime);
+                          return (
+                            <label
+                              key={slot.id}
+                              className={`flex items-center justify-between gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                                checked
+                                  ? 'bg-white border-[#8c5e43] text-[#1b1c1c]'
+                                  : 'bg-[#f6f3f2]/60 border-[#e0d8d3] text-[#73594c]'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleMultiSlotId(slot.id)}
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-medium truncate">{slot.label}</p>
+                                  <p className="text-[11px] text-[#73594c] tabular-nums">
+                                    {calc.isValid
+                                      ? calc.fullDisplay
+                                      : `${slot.startTime}-${slot.endTime}`}
+                                  </p>
+                                </div>
+                              </div>
+                              {checked && <Check className="w-4 h-4 text-[#8c5e43] shrink-0" />}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Merge vs Replace behavior */}
+                  <div className="bg-white border border-[#e0d8d3] rounded-lg p-3 space-y-2">
+                    <p className="text-[11px] font-medium text-[#51443d]">套用方式：</p>
+                    <label className="flex items-start gap-2 text-xs text-[#1b1c1c] cursor-pointer">
+                      <input
+                        type="radio"
+                        name="multiApplyBehavior"
+                        checked={multiApplyBehavior === 'merge'}
+                        onChange={() => setMultiApplyBehavior('merge')}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        開放上述日子並<strong className="text-[#70472d]">追加</strong>
+                        勾選時段（保留已開放日子原有時段，未開放日子僅開勾選時段）
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 text-xs text-[#1b1c1c] cursor-pointer">
+                      <input
+                        type="radio"
+                        name="multiApplyBehavior"
+                        checked={multiApplyBehavior === 'replace'}
+                        onChange={() => setMultiApplyBehavior('replace')}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        開啟上述日子並<strong className="text-[#70472d]">統一僅開放</strong>
+                        勾選時段（覆蓋該日原有時段）
+                      </span>
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1">
+                    <span className="text-xs font-medium text-[#51443d]">
+                      本組日子備註（選填；留空則保留各日原有備註）
+                    </span>
+                    <input
+                      type="text"
+                      value={multiDateNote}
+                      onChange={(e) => setMultiDateNote(e.target.value)}
+                      placeholder="例如：本月週末加開指定教室時段..."
+                      className="w-full h-9 px-3 rounded-lg bg-white border border-[#e0d8d3] text-xs"
+                    />
+                  </label>
+
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={multiSelectedDates.length === 0 || validMultiSlotIds.length === 0}
+                      onClick={handleApplySlotToMultiDates}
+                      className="w-full h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed tabular-nums"
+                    >
+                      提交此組（{multiSelectedDates.length} 日）並繼續選下一組
+                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={multiSelectedDates.length === 0 || validMultiSlotIds.length === 0}
+                        onClick={handleRemoveSlotFromMultiDates}
+                        className="h-9 rounded-lg border border-[#e0d8d3] bg-white text-[11px] font-medium text-[#51443d] hover:bg-[#f6f3f2] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
+                        從本組日子移除此時段
+                      </button>
+                      <button
+                        type="button"
+                        disabled={multiSelectedDates.length === 0}
+                        onClick={handleCloseMultiDates}
+                        className="h-9 rounded-lg border border-[#ba1a1a]/30 bg-white text-[11px] font-medium text-[#ba1a1a] hover:bg-[#ffdad6]/40 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
+                        關閉本組 {multiSelectedDates.length} 日
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right side of bottom panel in Multi mode: Batch Log + Selected Date Courses */}
+                <div className="lg:col-span-5 space-y-4">
+                  {multiBatchHistory.length > 0 && (
+                    <div className="bg-white border border-[#8c5e43]/40 rounded-lg p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[#70472d] tabular-nums">
+                          已提交設定之分組（共 {multiBatchHistory.length} 組）
+                        </span>
+                        <span className="text-[11px] text-[#73594c]">尚待儲存至雲端</span>
+                      </div>
+
+                      <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                        {multiBatchHistory.map((batch, idx) => (
+                          <div
+                            key={batch.id}
+                            className="rounded border border-[#e0d8d3] bg-[#fcf9f8] px-2.5 py-2 space-y-1"
                           >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => toggleMultiSlotId(slot.id)}
-                              />
-                              <div className="min-w-0">
-                                <p className="text-xs font-medium truncate">{slot.label}</p>
-                                <p className="text-[11px] text-[#73594c] tabular-nums">
-                                  {calc.isValid
-                                    ? calc.fullDisplay
-                                    : `${slot.startTime}-${slot.endTime}`}
-                                  {slot.note ? ` · ${slot.note}` : ''}
-                                </p>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-medium text-[#1b1c1c] tabular-nums">
+                                第 {idx + 1} 組 · {batch.dates.length} 日 ·{' '}
+                                {batch.action === 'apply'
+                                  ? batch.behavior === 'replace'
+                                    ? '僅開放'
+                                    : '追加開放'
+                                  : batch.action === 'remove'
+                                  ? '移除時段'
+                                  : '關閉'}
+                              </span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setMultiSelectedDates([...batch.dates])}
+                                  className="text-[11px] text-[#70472d] hover:underline cursor-pointer"
+                                >
+                                  重選這組日子
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUndoBatchRecord(batch.id)}
+                                  className="text-[11px] text-[#ba1a1a] hover:underline cursor-pointer"
+                                >
+                                  撤銷
+                                </button>
                               </div>
                             </div>
-                            {checked && <Check className="w-4 h-4 text-[#8c5e43] shrink-0" />}
-                          </label>
+                            <p className="text-[11px] text-[#51443d] truncate">
+                              時段：{batch.slotLabels.join('、')}
+                            </p>
+                            <p className="text-[10px] text-[#73594c] tabular-nums truncate">
+                              日期：{batch.dates.join('、')}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleSaveSchedule()}
+                        className="w-full inline-flex items-center justify-center gap-1.5 h-9 rounded-lg bg-[#70472d] text-white text-xs font-medium hover:bg-[#5e3b25] cursor-pointer disabled:opacity-50 tabular-nums"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        {saving
+                          ? '儲存至雲端中...'
+                          : `立即儲存全部 ${multiBatchHistory.length} 組設定至雲端`}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Selected Date Scheduled / Pending Courses Inspection Card */}
+                  <div className="bg-white border border-[#e0d8d3] rounded-lg p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#51443d] tabular-nums">
+                        <BookOpen className="w-3.5 h-3.5 text-[#8c5e43]" />
+                        {selectedDate} 課程排程查閱
+                      </span>
+                      <span className="text-[11px] text-[#73594c] tabular-nums">
+                        共 {(coursesByDate[selectedDate] || []).length} 堂
+                      </span>
+                    </div>
+
+                    {(coursesByDate[selectedDate] || []).length === 0 ? (
+                      <p className="text-xs text-[#73594c]">當日尚無已排定或申請中之課程。</p>
+                    ) : (
+                      <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
+                        {(coursesByDate[selectedDate] || []).map((course) => {
+                          const statusKey = resolveCourseApprovalStatus(course);
+                          const statusMeta = APPROVAL_STATUS_META[statusKey];
+                          const timeDisplay =
+                            course.startTime && course.endTime
+                              ? `${course.startTime} - ${course.endTime}`
+                              : course.duration || '未指定時段';
+
+                          return (
+                            <div
+                              key={course.id}
+                              className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-3 space-y-1.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-xs font-medium text-[#1b1c1c] truncate">
+                                    {course.title}
+                                  </p>
+                                  <p className="text-[11px] text-[#73594c] truncate">
+                                    導師：{course.artisanName}
+                                    {course.category ? ` · ${course.category}` : ''}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded border text-[10px] font-medium shrink-0 ${statusMeta.className}`}
+                                >
+                                  {statusMeta.label}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#51443d] tabular-nums">
+                                <span>時段：{timeDisplay}</span>
+                                <span>
+                                  報名：{course.enrolledCount} / {course.maxSeats} 名
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-7 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e0d8d3] pb-3">
+                    <div className="space-y-1">
+                      <p className="text-[11px] text-[#73594c]">正在查閱／設定日期</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h5 className="text-lg font-serif text-[#1b1c1c] tabular-nums">
+                          {formatDateWithWeekday(selectedDate)}
+                        </h5>
+                        {(() => {
+                          const selectedHoliday = getHkPublicHoliday(selectedDate);
+                          const selectedLunar = getHkLunarLabel(selectedDate);
+                          return (
+                            <>
+                              {selectedLunar.fullLabel && (
+                                <span className="text-xs text-[#73594c]">
+                                  {selectedLunar.fullLabel}
+                                </span>
+                              )}
+                              {selectedHoliday && (
+                                <span className="px-2 py-0.5 rounded bg-[#ffdad6] border border-[#ba1a1a]/35 text-[11px] font-medium text-[#93000a]">
+                                  香港公眾假期：{selectedHoliday.name}
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => toggleDateOpen(selectedDate)}
+                      className={`px-4 h-9 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                        selectedIsOpen
+                          ? 'bg-[#8c5e43] text-white hover:bg-[#73594c]'
+                          : 'bg-white border border-[#8c5e43] text-[#70472d] hover:bg-[#e8ded8]/50'
+                      }`}
+                    >
+                      {selectedIsOpen ? '已開放（點擊關閉此日）' : '+ 開放此日期申請'}
+                    </button>
+                  </div>
+
+                  {!selectedIsOpen ? (
+                    <div className="bg-white border border-[#e0d8d3] rounded-lg p-5 text-center space-y-3">
+                      <p className="text-xs text-[#51443d] leading-relaxed">
+                        此日期目前為「未開放申請」狀態。點擊上方按鈕開放後，即可勾選該日可供導師申請的時間段與教室備註。
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => toggleDateOpen(selectedDate, true)}
+                        className="inline-flex items-center gap-1.5 px-4 h-9 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        立即開放 {selectedDate}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="space-y-2">
+                        <p className="text-xs font-medium text-[#51443d]">
+                          此日開放給導師選用的開課時段：
+                        </p>
+                        {activeSlots.length === 0 ? (
+                          <p className="text-xs text-[#ba1a1a]">
+                            尚未啟用任何工坊時段，請先於上方步驟 1 新增或啟用開課時段。
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {activeSlots.map((slot) => {
+                              const checked = selectedEffectiveSlotIds.includes(slot.id);
+                              const calc = calculateTimeRangeDisplay(slot.startTime, slot.endTime);
+                              return (
+                                <label
+                                  key={slot.id}
+                                  className={`flex items-center justify-between gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                                    checked
+                                      ? 'bg-white border-[#8c5e43] text-[#1b1c1c]'
+                                      : 'bg-[#f6f3f2]/60 border-[#e0d8d3] text-[#73594c]'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleSlotOnSelectedDate(slot.id)}
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-medium truncate">{slot.label}</p>
+                                      <p className="text-[11px] text-[#73594c] tabular-nums">
+                                        {calc.isValid
+                                          ? calc.fullDisplay
+                                          : `${slot.startTime}-${slot.endTime}`}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  {checked && <Check className="w-4 h-4 text-[#8c5e43] shrink-0" />}
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <label className="block space-y-1">
+                        <span className="text-xs font-medium text-[#51443d]">
+                          該日工坊教室／特別安排備註（導師選擇此日時會顯示，選填）
+                        </span>
+                        <input
+                          type="text"
+                          value={selectedEntry?.note || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            updateDraft((prev) => ({
+                              ...prev,
+                              openDates: {
+                                ...prev.openDates,
+                                [selectedDate]: {
+                                  ...(prev.openDates[selectedDate] || {
+                                    slotIds: activeSlots.map((s) => s.id),
+                                  }),
+                                  note: val,
+                                },
+                              },
+                            }));
+                          }}
+                          placeholder="例如：主拉坯教室開放、窯燒日暫不開放晚課..."
+                          className="w-full h-10 px-3 rounded-lg bg-white border border-[#e0d8d3] text-xs"
+                        />
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={applySelectedDateConfigToMonth}
+                        className="w-full h-9 rounded-lg border border-[#8c5e43] bg-white text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/40 cursor-pointer"
+                      >
+                        套用此日時段設定至本月其餘已開放日子（{openInCurrentMonth.length} 日）
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Selected Date Scheduled / Pending Courses Inspection Card */}
+                <div className="lg:col-span-5 bg-white border border-[#e0d8d3] rounded-lg p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 border-b border-[#e0d8d3] pb-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#51443d]">
+                      <BookOpen className="w-3.5 h-3.5 text-[#8c5e43]" />
+                      當日課程排程查閱
+                    </span>
+                    <span className="text-[11px] text-[#73594c] tabular-nums">
+                      共 {(coursesByDate[selectedDate] || []).length} 堂
+                    </span>
+                  </div>
+
+                  {(coursesByDate[selectedDate] || []).length === 0 ? (
+                    <div className="py-4 text-xs text-[#73594c]">
+                      當日尚無已排定或申請中之課程。
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
+                      {(coursesByDate[selectedDate] || []).map((course) => {
+                        const statusKey = resolveCourseApprovalStatus(course);
+                        const statusMeta = APPROVAL_STATUS_META[statusKey];
+                        const timeDisplay =
+                          course.startTime && course.endTime
+                            ? `${course.startTime} - ${course.endTime}`
+                            : course.duration || '未指定時段';
+
+                        return (
+                          <div
+                            key={course.id}
+                            className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-3 space-y-1.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-medium text-[#1b1c1c] truncate">
+                                  {course.title}
+                                </p>
+                                <p className="text-[11px] text-[#73594c] truncate">
+                                  導師：{course.artisanName}
+                                  {course.category ? ` · ${course.category}` : ''}
+                                </p>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[10px] font-medium shrink-0 ${statusMeta.className}`}
+                              >
+                                {statusMeta.label}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#51443d] tabular-nums">
+                              <span>時段：{timeDisplay}</span>
+                              <span>
+                                報名：{course.enrolledCount} / {course.maxSeats} 名
+                              </span>
+                            </div>
+                          </div>
                         );
                       })}
                     </div>
                   )}
                 </div>
-
-                {/* Merge vs Replace behavior */}
-                <div className="bg-white border border-[#e0d8d3] rounded-lg p-3 space-y-2">
-                  <p className="text-[11px] font-medium text-[#51443d]">套用方式：</p>
-                  <label className="flex items-start gap-2 text-xs text-[#1b1c1c] cursor-pointer">
-                    <input
-                      type="radio"
-                      name="multiApplyBehavior"
-                      checked={multiApplyBehavior === 'merge'}
-                      onChange={() => setMultiApplyBehavior('merge')}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      開放上述日子並<strong className="text-[#70472d]">追加</strong>
-                      勾選時段（保留已開放日子原有時段，未開放日子僅開勾選時段）
-                    </span>
-                  </label>
-                  <label className="flex items-start gap-2 text-xs text-[#1b1c1c] cursor-pointer">
-                    <input
-                      type="radio"
-                      name="multiApplyBehavior"
-                      checked={multiApplyBehavior === 'replace'}
-                      onChange={() => setMultiApplyBehavior('replace')}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      開啟上述日子並<strong className="text-[#70472d]">統一僅開放</strong>
-                      勾選時段（覆蓋該日原有時段）
-                    </span>
-                  </label>
-                </div>
-
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[#51443d]">
-                    批次套用備註（選填；留空則保留各日原有備註）
-                  </span>
-                  <input
-                    type="text"
-                    value={multiDateNote}
-                    onChange={(e) => setMultiDateNote(e.target.value)}
-                    placeholder="例如：本月週末加開指定教室時段..."
-                    className="w-full h-9 px-3 rounded-lg bg-white border border-[#e0d8d3] text-xs"
-                  />
-                </label>
-
-                <div className="space-y-2">
-                  <button
-                    type="button"
-                    disabled={multiSelectedDates.length === 0 || validMultiSlotIds.length === 0}
-                    onClick={handleApplySlotToMultiDates}
-                    className="w-full h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed tabular-nums"
-                  >
-                    同步開放所選時段至這 {multiSelectedDates.length} 個日子
-                  </button>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={multiSelectedDates.length === 0 || validMultiSlotIds.length === 0}
-                      onClick={handleRemoveSlotFromMultiDates}
-                      className="h-9 rounded-lg border border-[#e0d8d3] bg-white text-[11px] font-medium text-[#51443d] hover:bg-[#f6f3f2] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      從已選日子移除此時段
-                    </button>
-                    <button
-                      type="button"
-                      disabled={multiSelectedDates.length === 0}
-                      onClick={handleCloseMultiDates}
-                      className="h-9 rounded-lg border border-[#ba1a1a]/30 bg-white text-[11px] font-medium text-[#ba1a1a] hover:bg-[#ffdad6]/40 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      關閉這 {multiSelectedDates.length} 個日子
-                    </button>
-                  </div>
-                </div>
               </div>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e0d8d3] pb-3">
-                  <div>
-                    <p className="text-[11px] text-[#73594c]">正在查閱／設定日期</p>
-                    <h5 className="text-lg font-serif text-[#1b1c1c] tabular-nums">
-                      {formatDateWithWeekday(selectedDate)}
-                    </h5>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => toggleDateOpen(selectedDate)}
-                    className={`px-4 h-9 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      selectedIsOpen
-                        ? 'bg-[#8c5e43] text-white hover:bg-[#73594c]'
-                        : 'bg-white border border-[#8c5e43] text-[#70472d] hover:bg-[#e8ded8]/50'
-                    }`}
-                  >
-                    {selectedIsOpen ? '已開放（點擊關閉此日）' : '+ 開放此日期申請'}
-                  </button>
-                </div>
-
-                {!selectedIsOpen ? (
-                  <div className="bg-white border border-[#e0d8d3] rounded-lg p-5 text-center space-y-3">
-                    <p className="text-xs text-[#51443d] leading-relaxed">
-                      此日期目前為「未開放申請」狀態。點擊上方按鈕開放後，即可勾選該日可供導師申請的時間段與教室備註。
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => toggleDateOpen(selectedDate, true)}
-                      className="inline-flex items-center gap-1.5 px-4 h-9 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      立即開放 {selectedDate}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="space-y-2">
-                      <p className="text-xs font-medium text-[#51443d]">
-                        此日開放給導師選用的開課時段：
-                      </p>
-                      {activeSlots.length === 0 ? (
-                        <p className="text-xs text-[#ba1a1a]">
-                          尚未啟用任何工坊時段，請先於上方步驟 1 新增或啟用開課時段。
-                        </p>
-                      ) : (
-                        <div className="space-y-2">
-                          {activeSlots.map((slot) => {
-                            const checked = selectedEffectiveSlotIds.includes(slot.id);
-                            const calc = calculateTimeRangeDisplay(slot.startTime, slot.endTime);
-                            return (
-                              <label
-                                key={slot.id}
-                                className={`flex items-center justify-between gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
-                                  checked
-                                    ? 'bg-white border-[#8c5e43] text-[#1b1c1c]'
-                                    : 'bg-[#f6f3f2]/60 border-[#e0d8d3] text-[#73594c]'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={() => toggleSlotOnSelectedDate(slot.id)}
-                                  />
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-medium truncate">{slot.label}</p>
-                                    <p className="text-[11px] text-[#73594c] tabular-nums">
-                                      {calc.isValid
-                                        ? calc.fullDisplay
-                                        : `${slot.startTime}-${slot.endTime}`}
-                                      {slot.note ? ` · ${slot.note}` : ''}
-                                    </p>
-                                  </div>
-                                </div>
-                                {checked && <Check className="w-4 h-4 text-[#8c5e43] shrink-0" />}
-                              </label>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    <label className="block space-y-1">
-                      <span className="text-xs font-medium text-[#51443d]">
-                        該日工坊教室／特別安排備註（導師選擇此日時會顯示，選填）
-                      </span>
-                      <input
-                        type="text"
-                        value={selectedEntry?.note || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          updateDraft((prev) => ({
-                            ...prev,
-                            openDates: {
-                              ...prev.openDates,
-                              [selectedDate]: {
-                                ...(prev.openDates[selectedDate] || {
-                                  slotIds: activeSlots.map((s) => s.id),
-                                }),
-                                note: val,
-                              },
-                            },
-                          }));
-                        }}
-                        placeholder="例如：主拉坯教室開放、窯燒日暫不開放晚課..."
-                        className="w-full h-10 px-3 rounded-lg bg-white border border-[#e0d8d3] text-xs"
-                      />
-                    </label>
-
-                    <button
-                      type="button"
-                      onClick={applySelectedDateConfigToMonth}
-                      className="w-full h-9 rounded-lg border border-[#8c5e43] bg-white text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/40 cursor-pointer"
-                    >
-                      套用此日時段設定至本月其餘已開放日子（{openInCurrentMonth.length} 日）
-                    </button>
-                  </div>
-                )}
-              </>
             )}
-
-            {/* Selected Date Scheduled / Pending Courses Inspection Card */}
-            <div className="border-t border-[#e0d8d3] pt-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#51443d]">
-                  <BookOpen className="w-3.5 h-3.5 text-[#8c5e43]" />
-                  當日課程排程查閱
-                </span>
-                <span className="text-[11px] text-[#73594c] tabular-nums">
-                  共 {(coursesByDate[selectedDate] || []).length} 堂
-                </span>
-              </div>
-
-              {(coursesByDate[selectedDate] || []).length === 0 ? (
-                <div className="bg-white border border-[#e0d8d3] rounded-lg px-3.5 py-3 text-xs text-[#73594c]">
-                  當日尚無已排定或申請中之課程。
-                </div>
-              ) : (
-                <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
-                  {(coursesByDate[selectedDate] || []).map((course) => {
-                    const statusKey = resolveCourseApprovalStatus(course);
-                    const statusMeta = APPROVAL_STATUS_META[statusKey];
-                    const timeDisplay =
-                      course.startTime && course.endTime
-                        ? `${course.startTime} - ${course.endTime}`
-                        : course.duration || '未指定時段';
-
-                    return (
-                      <div
-                        key={course.id}
-                        className="bg-white border border-[#e0d8d3] rounded-lg p-3 space-y-1.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="text-xs font-medium text-[#1b1c1c] truncate">
-                              {course.title}
-                            </p>
-                            <p className="text-[11px] text-[#73594c] truncate">
-                              導師：{course.artisanName}
-                              {course.category ? ` · ${course.category}` : ''}
-                            </p>
-                          </div>
-                          <span
-                            className={`px-2 py-0.5 rounded border text-[10px] font-medium shrink-0 ${statusMeta.className}`}
-                          >
-                            {statusMeta.label}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#51443d] tabular-nums">
-                          <span>時段：{timeDisplay}</span>
-                          <span>
-                            報名：{course.enrolledCount} / {course.maxSeats} 名
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
           </div>
         </div>
       </div>

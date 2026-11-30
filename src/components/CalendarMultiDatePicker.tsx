@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Clock, Lock, X } from 'lucide-react';
 import { OpenDateEntry, StudioTimeSlot } from '../types/atelier';
 import { formatDateWithWeekday } from '../utils/scheduleUtils';
+import { getHkLunarLabel, getHkPublicHoliday } from '../utils/hkCalendar';
 
 interface CalendarMultiDatePickerProps {
   totalSessions: number;
@@ -156,30 +157,35 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
         </div>
       </div>
 
-      {/* Legend when openDatesMap is provided */}
-      {hasConfiguredOpenDates && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-[#e0d8d3] rounded-lg px-3.5 py-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 text-[#70472d] font-medium">
-              <span className="w-3 h-3 rounded bg-[#e8ded8] border border-[#8c5e43] inline-block" />
-              管理員開放可申請日
-            </span>
+            {hasConfiguredOpenDates && (
+              <span className="inline-flex items-center gap-1.5 text-[#70472d] font-medium">
+                <span className="w-3 h-3 rounded bg-[#e8ded8] border border-[#8c5e43] inline-block" />
+                管理員開放可申請日
+              </span>
+            )}
             <span className="inline-flex items-center gap-1.5 text-[#1b1c1c] font-medium">
               <span className="w-3 h-3 rounded bg-[#8c5e43] inline-block" />
               已選上課日
             </span>
-            {restrictToOpenDates && (
+            <span className="inline-flex items-center gap-1.5 text-[#93000a] font-medium">
+              <span className="w-3 h-3 rounded bg-[#ffdad6] border border-[#ba1a1a]/50 inline-block" />
+              香港公眾假期／星期日
+            </span>
+            {restrictToOpenDates && hasConfiguredOpenDates && (
               <span className="inline-flex items-center gap-1.5 text-[#73594c]">
                 <Lock className="w-3 h-3" />
                 未開放日子暫不接受申請
               </span>
             )}
           </div>
-          <span className="text-[#73594c] tabular-nums">
-            共 {openDateKeys.length} 個開放日
-          </span>
+          {hasConfiguredOpenDates && (
+            <span className="text-[#73594c] tabular-nums">
+              共 {openDateKeys.length} 個開放日
+            </span>
+          )}
         </div>
-      )}
 
       {/* Calendar Grid */}
       <div className="bg-white border border-[#e0d8d3] rounded-lg p-3.5 space-y-3">
@@ -194,7 +200,7 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
           </button>
           <span className="text-sm font-serif font-medium text-[#1b1c1c] tabular-nums flex items-center gap-1.5">
             <CalendarIcon className="w-4 h-4 text-[#8c5e43]" />
-            {viewYear} 年 {viewMonth + 1} 月
+            {viewYear} 年 {viewMonth + 1} 月（香港日曆）
           </span>
           <button
             type="button"
@@ -207,13 +213,18 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
         </div>
 
         <div className="grid grid-cols-7 gap-1.5 text-center">
-          {WEEKDAY_HEADERS.map((w) => (
-            <div key={w} className="text-[11px] font-medium text-[#73594c] py-1">
+          {WEEKDAY_HEADERS.map((w, idx) => (
+            <div
+              key={w}
+              className={`text-[11px] font-medium py-1 ${
+                idx === 0 ? 'text-[#ba1a1a]' : 'text-[#73594c]'
+              }`}
+            >
               {w}
             </div>
           ))}
           {Array.from({ length: firstDayOffset }).map((_, idx) => (
-            <div key={`empty-${idx}`} className="h-11" />
+            <div key={`empty-${idx}`} className="h-14" />
           ))}
           {Array.from({ length: daysInMonth }, (_, idx) => {
             const day = idx + 1;
@@ -229,8 +240,17 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
             const matchesSelectedSlot =
               !selectedSlotId || !isOpenDay || dateSlots.some((s) => s.id === selectedSlotId);
             const isBlocked = restrictToOpenDates && hasConfiguredOpenDates && !isOpenDay;
+            const isSunday = new Date(viewYear, viewMonth, day).getDay() === 0;
+            const hkHoliday = getHkPublicHoliday(iso);
+            const lunar = getHkLunarLabel(iso);
 
             const tooltipParts: string[] = [];
+            if (hkHoliday) {
+              tooltipParts.push(`香港公眾假期：${hkHoliday.name}`);
+            }
+            if (lunar.fullLabel) {
+              tooltipParts.push(lunar.fullLabel);
+            }
             if (isSelected) {
               tooltipParts.push(`第 ${selectedIdx + 1} 堂 (${iso}) - 點擊取消`);
             } else if (isOpenDay) {
@@ -249,27 +269,51 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
                 key={iso}
                 type="button"
                 onClick={() => toggleDate(iso)}
-                className={`h-11 rounded-lg text-xs font-medium tabular-nums relative flex flex-col items-center justify-center transition-colors ${
+                className={`h-14 rounded-lg text-xs font-medium tabular-nums relative flex flex-col items-center justify-center px-1 transition-colors ${
                   isSelected
                     ? 'bg-[#8c5e43] text-white cursor-pointer'
                     : isOpenDay
                     ? matchesSelectedSlot
-                      ? 'bg-[#e8ded8]/65 border border-[#8c5e43]/60 text-[#70472d] hover:bg-[#e8ded8] cursor-pointer'
+                      ? hkHoliday
+                        ? 'bg-[#f4e4de] border border-[#ba1a1a]/45 text-[#93000a] hover:bg-[#ffdad6]/60 cursor-pointer'
+                        : 'bg-[#e8ded8]/65 border border-[#8c5e43]/60 text-[#70472d] hover:bg-[#e8ded8] cursor-pointer'
                       : 'bg-[#f6f3f2] border border-dashed border-[#8c5e43]/50 text-[#73594c] hover:bg-[#e8ded8]/60 cursor-pointer'
                     : isBlocked
-                    ? 'bg-[#fcf9f8] text-[#b8afa9] cursor-not-allowed'
+                    ? hkHoliday
+                      ? 'bg-[#fff5f4] text-[#ba1a1a]/55 border border-[#ba1a1a]/20 cursor-not-allowed'
+                      : 'bg-[#fcf9f8] text-[#b8afa9] cursor-not-allowed'
+                    : hkHoliday
+                    ? 'bg-[#fff5f4] border border-[#ba1a1a]/35 text-[#93000a] hover:bg-[#ffdad6]/40 cursor-pointer'
                     : isToday
                     ? 'border border-[#8c5e43] text-[#70472d] bg-[#fcf9f8] hover:bg-[#e8ded8]/60 cursor-pointer'
+                    : isSunday
+                    ? 'text-[#ba1a1a] hover:bg-[#fff5f4] cursor-pointer'
                     : 'text-[#1b1c1c] hover:bg-[#f6f3f2] cursor-pointer'
                 }`}
                 title={tooltipParts.join(' · ')}
               >
                 <span className="leading-none">{day}</span>
-                {isOpenDay && !isSelected && (
-                  <span className="text-[9px] leading-none mt-1 opacity-85 truncate max-w-full px-1">
+                {hkHoliday ? (
+                  <span
+                    className={`text-[9px] leading-none mt-1 truncate max-w-full ${
+                      isSelected ? 'text-white/95' : 'text-[#93000a]'
+                    }`}
+                  >
+                    {hkHoliday.shortName}
+                  </span>
+                ) : isOpenDay && !isSelected ? (
+                  <span className="text-[9px] leading-none mt-1 opacity-85 truncate max-w-full">
                     {dateSlots.length}時段
                   </span>
-                )}
+                ) : lunar.shortLabel ? (
+                  <span
+                    className={`text-[9px] leading-none mt-1 truncate max-w-full ${
+                      isSelected ? 'text-white/80' : 'opacity-60'
+                    }`}
+                  >
+                    {lunar.shortLabel}
+                  </span>
+                ) : null}
                 {isSelected && (
                   <span className="absolute top-0.5 right-1 text-[9px] leading-none opacity-90">
                     {selectedIdx + 1}
