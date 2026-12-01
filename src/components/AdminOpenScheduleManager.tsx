@@ -1041,8 +1041,12 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
               )}
             </div>
 
-            <div className="grid grid-cols-7 gap-2 text-center">
-              {WEEKDAY_HEADERS.map((w, idx) => (
+            <p className="md:hidden text-[11px] text-[#73594c]">
+              提示：手機畫面可左右滑動檢視完整週曆，點選日期可於下方設定開放時段。
+            </p>
+            <div className="overflow-x-auto -mx-1 px-1 pb-1">
+              <div className="min-w-[680px] lg:min-w-0 grid grid-cols-7 gap-2 text-center">
+                {WEEKDAY_HEADERS.map((w, idx) => (
                 <div
                   key={w}
                   className={`text-xs font-medium py-1.5 rounded ${
@@ -1260,6 +1264,7 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
                   </button>
                 );
               })}
+              </div>
             </div>
           </div>
 

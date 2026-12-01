@@ -28,6 +28,8 @@ import {
   PublicPageKey,
   SiteContent,
 } from './types/atelier';
+import { MessageCircle } from 'lucide-react';
+import { buildGeneralInquiryWhatsappMsg, buildWhatsappLink } from './utils/whatsappNotify';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MediaImage } from './components/MediaImage';
 import { Navbar } from './components/Navbar';
@@ -57,6 +59,14 @@ function readCachedSiteContent(): SiteContent | null {
       hero: {
         ...DEFAULT_SITE_CONTENT.hero,
         ...(parsed.hero || {}),
+      },
+      contactSection: {
+        ...DEFAULT_SITE_CONTENT.contactSection,
+        ...(parsed.contactSection || {}),
+        adminNotifyWhatsapp:
+          parsed.contactSection?.adminNotifyWhatsapp !== undefined
+            ? String(parsed.contactSection.adminNotifyWhatsapp).trim()
+            : DEFAULT_SITE_CONTENT.contactSection.adminNotifyWhatsapp,
       },
       footer: {
         ...DEFAULT_SITE_CONTENT.footer,
@@ -149,18 +159,61 @@ function AtelierApp() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const PAGE_INQUIRY_LABELS: Record<Exclude<typeof currentPage, 'admin'>, string> = {
+    home: '工坊首頁',
+    courses: '體驗課程總覽',
+    'course-detail': '課程詳細介紹',
+    gallery: '作品藝廊',
+    artisans: '駐店職人介紹',
+    contact: '聯絡與預約頁面',
+    member: '會員中心',
+    artisan: '職人專區（導師工作台）',
+  };
+
+  const globalWhatsappHref = buildWhatsappLink(
+    siteContent.contactSection.adminNotifyWhatsapp || '68226630',
+    buildGeneralInquiryWhatsappMsg(
+      siteContent.brandName,
+      currentPage === 'course-detail' && selectedCourse
+        ? {
+            pageLabel: PAGE_INQUIRY_LABELS['course-detail'],
+            courseTitle: selectedCourse.title,
+            category: selectedCourse.category,
+          }
+        : {
+            pageLabel:
+              currentPage !== 'admin' ? PAGE_INQUIRY_LABELS[currentPage] : '工坊系統',
+          }
+    )
+  );
+
   if (currentPage === 'admin') {
     return (
-      <AdminConsole
-        siteContent={siteContent}
-        onSiteContentChange={(updated) => {
-          setSiteContent(updated);
-          writeCachedSiteContent(updated);
-          setContentHydrated(true);
-        }}
-        onCatalogRefresh={loadPublicData}
-        onExitToStorefront={() => handleNavigate('home')}
-      />
+      <>
+        <AdminConsole
+          siteContent={siteContent}
+          onSiteContentChange={(updated) => {
+            setSiteContent(updated);
+            writeCachedSiteContent(updated);
+            setContentHydrated(true);
+          }}
+          onCatalogRefresh={loadPublicData}
+          onExitToStorefront={() => handleNavigate('home')}
+        />
+        {globalWhatsappHref && (
+          <a
+            href={globalWhatsappHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="WhatsApp 一鍵聯絡查詢"
+            className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-1.5 h-10 px-3 rounded-lg bg-[#fcf9f8]/95 backdrop-blur-sm border border-[#d8cec8] text-[#51443d] text-xs font-medium shadow-warm hover:border-[#8c5e43] hover:text-[#70472d] hover:bg-white transition-colors whitespace-nowrap"
+          >
+            <MessageCircle className="w-3.5 h-3.5 text-[#8c5e43] shrink-0" />
+            <span className="sm:hidden">WhatsApp</span>
+            <span className="hidden sm:inline">WhatsApp 查詢</span>
+          </a>
+        )}
+      </>
     );
   }
 
@@ -194,6 +247,7 @@ function AtelierApp() {
           <ArtisanPortal
             activeArtisan={activeArtisan}
             brandName={siteContent.brandName}
+            adminNotifyWhatsapp={siteContent.contactSection.adminNotifyWhatsapp}
             onArtisanLogin={(art) => setActiveArtisan(art)}
             onArtisanLogout={() => setActiveArtisan(null)}
             onExitToStorefront={() => handleNavigate('home')}
@@ -297,6 +351,17 @@ function AtelierApp() {
                 >
                   管理員後台
                 </button>
+                {globalWhatsappHref && (
+                  <a
+                    href={globalWhatsappHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[#73594c] hover:text-[#70472d] hover:underline underline-offset-4 whitespace-nowrap"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 text-[#8c5e43]" />
+                    WhatsApp 查詢
+                  </a>
+                )}
               </div>
               {isFieldVisible(siteContent.footer.fieldVisibility, 'copyrightText') &&
                 siteContent.footer.copyrightText && (
@@ -322,6 +387,20 @@ function AtelierApp() {
             handleNavigate('member');
           }}
         />
+      )}
+
+      {globalWhatsappHref && !bookingCourse && (
+        <a
+          href={globalWhatsappHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="WhatsApp 一鍵聯絡查詢"
+          className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-1.5 h-10 px-3 rounded-lg bg-[#fcf9f8]/95 backdrop-blur-sm border border-[#d8cec8] text-[#51443d] text-xs font-medium shadow-warm hover:border-[#8c5e43] hover:text-[#70472d] hover:bg-white transition-colors whitespace-nowrap"
+        >
+          <MessageCircle className="w-3.5 h-3.5 text-[#8c5e43] shrink-0" />
+          <span className="sm:hidden">WhatsApp</span>
+          <span className="hidden sm:inline">WhatsApp 查詢</span>
+        </a>
       )}
     </div>
   );

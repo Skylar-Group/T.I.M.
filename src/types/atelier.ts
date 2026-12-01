@@ -166,6 +166,7 @@ export interface SiteContent {
     subtitle: string;
     address: string;
     phone: string;
+    adminNotifyWhatsapp?: string;
     email: string;
     hours: string;
     mapNote: string;
@@ -253,6 +254,7 @@ export interface Course {
   description: string;
   materialsIncluded: string;
   imageUrl: string;
+  imageUrls?: string[];
   imageVisible: boolean;
   artisanId: string;
   artisanName: string;

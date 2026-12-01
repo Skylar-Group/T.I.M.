@@ -1590,6 +1590,26 @@ export const AdminCmsEditor: React.FC<AdminCmsEditorProps> = ({
                     })
                   }
                 />
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-medium text-[#51443d]">
+                    管理員通知 WhatsApp 電話（新職人登記／開班申請一鍵通知用，僅供後台通知）
+                  </span>
+                  <input
+                    type="tel"
+                    value={draft.contactSection.adminNotifyWhatsapp || ''}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        contactSection: {
+                          ...draft.contactSection,
+                          adminNotifyWhatsapp: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder="例如：9123 4567 或 +852 9123 4567"
+                    className="w-full h-11 px-3.5 rounded-lg border border-[#e0d8d3] text-sm tabular-nums focus:outline-none focus:border-[#8c5e43]"
+                  />
+                </label>
                 <TextFieldWithVisibility
                   label="工坊聯絡電郵"
                   type="email"

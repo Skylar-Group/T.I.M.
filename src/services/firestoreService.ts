@@ -63,6 +63,7 @@ import {
   StudioTimeSlot,
 } from '../types/atelier';
 import { sanitizeSessionPayOverrides } from '../utils/costUtils';
+import { sanitizeCourseImagesForWrite } from '../utils/courseImages';
 
 export type BgRemovalMode = 'none' | 'auto' | 'black' | 'white';
 
@@ -523,6 +524,14 @@ export async function fetchSiteContent(): Promise<SiteContent> {
             ? rawHero.slideImageFit
             : 'cover',
       },
+      contactSection: {
+        ...DEFAULT_SITE_CONTENT.contactSection,
+        ...(raw.contactSection || {}),
+        adminNotifyWhatsapp:
+          raw.contactSection?.adminNotifyWhatsapp !== undefined
+            ? String(raw.contactSection.adminNotifyWhatsapp).trim()
+            : DEFAULT_SITE_CONTENT.contactSection.adminNotifyWhatsapp,
+      },
       brandLogoUrl: raw.brandLogoUrl ?? '',
       brandLogoVisible: raw.brandLogoVisible ?? true,
     };
@@ -581,7 +590,12 @@ function sanitizeSiteContentForWrite(content: SiteContent, updatedBy: string) {
     coursesSection: content.coursesSection,
     gallerySection: content.gallerySection,
     artisansSection: content.artisansSection,
-    contactSection: content.contactSection,
+    contactSection: {
+      ...content.contactSection,
+      adminNotifyWhatsapp: String(content.contactSection?.adminNotifyWhatsapp || '')
+        .trim()
+        .slice(0, 30),
+    },
     paymentConfig: content.paymentConfig,
     footer: {
       ...content.footer,
@@ -590,6 +604,37 @@ function sanitizeSiteContentForWrite(content: SiteContent, updatedBy: string) {
     customBlocks: content.customBlocks,
     updatedBy,
   };
+}
+
+export async function saveAdminNotifyWhatsapp(
+  currentContent: SiteContent,
+  adminNotifyWhatsapp: string,
+  editorName: string
+): Promise<SiteContent> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('請先完成安全驗證');
+
+  const trimmed = adminNotifyWhatsapp.trim().slice(0, 30);
+  const nextContent: SiteContent = {
+    ...currentContent,
+    contactSection: {
+      ...currentContent.contactSection,
+      adminNotifyWhatsapp: trimmed,
+    },
+    updatedBy: editorName,
+  };
+
+  const cleanContent = sanitizeSiteContentForWrite(nextContent, editorName);
+  const path = 'site_content/published';
+  try {
+    await setDoc(doc(db, 'site_content', 'published'), {
+      ...cleanContent,
+      updatedAt: serverTimestamp(),
+    });
+    return nextContent;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
 }
 
 export async function saveSiteContentWithRevision(
@@ -684,6 +729,7 @@ export async function saveCourse(course: Omit<Course, 'id'> & { id?: string }): 
     const cleanDates = Array.isArray(course.sessionDates)
       ? course.sessionDates.filter((d) => typeof d === 'string' && d.trim() !== '').slice(0, 50)
       : [];
+    const cleanImages = sanitizeCourseImagesForWrite(course.imageUrls, course.imageUrl);
     const payload = {
       title: course.title.slice(0, 120),
       category: course.category.slice(0, 60),
@@ -713,7 +759,8 @@ export async function saveCourse(course: Omit<Course, 'id'> & { id?: string }): 
       summary: course.summary.slice(0, 500),
       description: course.description.slice(0, 4000),
       materialsIncluded: course.materialsIncluded.slice(0, 1000),
-      imageUrl: course.imageUrl.slice(0, 300),
+      imageUrl: cleanImages.imageUrl,
+      imageUrls: cleanImages.imageUrls,
       imageVisible: Boolean(course.imageVisible),
       artisanId: (course.artisanId || '').slice(0, 128),
       artisanName: (course.artisanName || '').slice(0, 80),
@@ -1759,6 +1806,7 @@ export async function submitCourseByArtisan(
     ? course.sessionDates.filter((d) => typeof d === 'string' && d.trim() !== '').slice(0, 50)
     : [];
   try {
+    const cleanImages = sanitizeCourseImagesForWrite(course.imageUrls, course.imageUrl);
     if (isEdit && course.id) {
       await updateDoc(doc(db, 'courses', course.id), {
         title: (course.title || '未命名開班申請').slice(0, 120),
@@ -1786,7 +1834,8 @@ export async function submitCourseByArtisan(
         summary: (course.summary || '').slice(0, 500),
         description: (course.description || '').slice(0, 4000),
         materialsIncluded: (course.materialsIncluded || '含工坊材料與工具').slice(0, 1000),
-        imageUrl: (course.imageUrl || '').slice(0, 300),
+        imageUrl: cleanImages.imageUrl,
+        imageUrls: cleanImages.imageUrls,
         imageVisible: Boolean(course.imageVisible ?? true),
         artisanName: artisan.name.slice(0, 80),
         isVisible: false,
@@ -1826,7 +1875,8 @@ export async function submitCourseByArtisan(
         summary: (course.summary || '').slice(0, 500),
         description: (course.description || '').slice(0, 4000),
         materialsIncluded: (course.materialsIncluded || '含工坊材料與工具').slice(0, 1000),
-        imageUrl: (course.imageUrl || '').slice(0, 300),
+        imageUrl: cleanImages.imageUrl,
+        imageUrls: cleanImages.imageUrls,
         imageVisible: Boolean(course.imageVisible ?? true),
         artisanId: artisan.id,
         artisanName: artisan.name.slice(0, 80),
@@ -2113,6 +2163,7 @@ export async function restoreAtelierBackupJson(payload: AtelierBackupPayload): P
         const cleanDates = Array.isArray(rest.sessionDates)
           ? rest.sessionDates.filter((d) => typeof d === 'string' && d.trim() !== '').slice(0, 50)
           : [];
+        const cleanRestImages = sanitizeCourseImagesForWrite(rest.imageUrls, rest.imageUrl);
         await setDoc(doc(db, 'courses', id), {
           title: rest.title.slice(0, 120),
           category: (rest.category || '陶藝拉坯').slice(0, 60),
@@ -2142,7 +2193,8 @@ export async function restoreAtelierBackupJson(payload: AtelierBackupPayload): P
           summary: (rest.summary || '').slice(0, 500),
           description: (rest.description || '').slice(0, 4000),
           materialsIncluded: (rest.materialsIncluded || '').slice(0, 1000),
-          imageUrl: (rest.imageUrl || '').slice(0, 300),
+          imageUrl: cleanRestImages.imageUrl,
+          imageUrls: cleanRestImages.imageUrls,
           imageVisible: Boolean(rest.imageVisible),
           artisanId: (rest.artisanId || '').slice(0, 128),
           artisanName: (rest.artisanName || '').slice(0, 80),

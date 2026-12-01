@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  Bell,
   BookOpen,
   Calculator,
   Calendar,
@@ -16,6 +17,7 @@ import {
   KeyRound,
   Layers,
   LogOut,
+  MessageCircle,
   Plus,
   Shield,
   Trash2,
@@ -66,6 +68,7 @@ import {
   loginAdminWithPhonePin,
   logoutAdminSession,
   restoreAtelierBackupJson,
+  saveAdminNotifyWhatsapp,
   saveAdminUser,
   saveArtisan,
   saveCourse,
@@ -104,6 +107,7 @@ import {
   calculateTimeRangeDisplay,
   formatDateWithWeekday,
 } from '../utils/scheduleUtils';
+import { buildWhatsappLink, normalizeWhatsappDigits } from '../utils/whatsappNotify';
 import { AdminAccounting } from './AdminAccounting';
 import { AdminAnalytics } from './AdminAnalytics';
 import { AdminCmsEditor } from './AdminCmsEditor';
@@ -120,6 +124,8 @@ import {
   TextAreaFieldWithVisibility,
   TextFieldWithVisibility,
 } from './FormControls';
+import { resolveCourseImages } from '../utils/courseImages';
+import { CourseMultiMediaPicker } from './CourseMultiMediaPicker';
 import { MediaImage } from './MediaImage';
 import { MediaPickerButton } from './MediaPickerButton';
 
@@ -287,6 +293,34 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const [backupNotice, setBackupNotice] = useState('');
   const [showArtisanGuideModal, setShowArtisanGuideModal] = useState(false);
   const [exportingArtisanGuide, setExportingArtisanGuide] = useState(false);
+  const [adminWhatsappDraft, setAdminWhatsappDraft] = useState(
+    siteContent.contactSection.adminNotifyWhatsapp || ''
+  );
+  const [savingWhatsapp, setSavingWhatsapp] = useState(false);
+  const [whatsappSaveMsg, setWhatsappSaveMsg] = useState('');
+
+  useEffect(() => {
+    setAdminWhatsappDraft(siteContent.contactSection.adminNotifyWhatsapp || '');
+  }, [siteContent.contactSection.adminNotifyWhatsapp]);
+
+  const handleSaveAdminWhatsapp = async () => {
+    if (!activeAdmin) return;
+    setSavingWhatsapp(true);
+    setWhatsappSaveMsg('');
+    try {
+      const updated = await saveAdminNotifyWhatsapp(siteContent, adminWhatsappDraft, activeAdmin.name);
+      onSiteContentChange(updated);
+      setWhatsappSaveMsg(
+        adminWhatsappDraft.trim()
+          ? '已儲存管理員通知 WhatsApp 號碼，職人註冊或提交開班申請即可一鍵發送通知。'
+          : '已清除管理員通知 WhatsApp 號碼。'
+      );
+    } catch (err) {
+      setWhatsappSaveMsg(err instanceof Error ? err.message : '儲存失敗，請稍後再試');
+    } finally {
+      setSavingWhatsapp(false);
+    }
+  };
 
   const [editingMember, setEditingMember] = useState<{
     id?: string;
@@ -647,6 +681,14 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const getArtisanApprovalStatus = (a: Partial<Artisan>): ArtisanApprovalStatus =>
     (a.approvalStatus as ArtisanApprovalStatus) || 'approved';
 
+  const pendingArtisansCount = artisans.filter((a) => getArtisanApprovalStatus(a) === 'pending').length;
+  const pendingCoursesCount = courses.filter((c) => getCourseApprovalStatus(c) === 'pending_admin').length;
+  const artisanConfirmedCount = courses.filter((c) => getCourseApprovalStatus(c) === 'artisan_confirmed').length;
+  const pendingCoursesTotalCount = pendingCoursesCount + artisanConfirmedCount;
+  const totalPendingReviewCount =
+    (hasPermission('artisans') ? pendingArtisansCount : 0) +
+    (hasPermission('courses') ? pendingCoursesTotalCount : 0);
+
   const filteredCoursesForAdmin = courses.filter((c) => {
     const status = c.courseStatus || 'recruiting';
     const approval = getCourseApprovalStatus(c);
@@ -842,21 +884,40 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           </div>
 
           <nav className="flex lg:flex-col gap-1.5 overflow-x-auto pb-2 lg:pb-0">
-            {allowedNavButtons.map((btn) => (
-              <button
-                key={btn.key}
-                type="button"
-                onClick={() => setTab(btn.key)}
-                className={`flex items-center gap-2.5 px-3.5 h-10 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  tab === btn.key
-                    ? 'bg-[#8c5e43] text-white'
-                    : 'text-[#51443d] hover:bg-[#e8ded8]/60'
-                }`}
-              >
-                {btn.icon}
-                {btn.label}
-              </button>
-            ))}
+            {allowedNavButtons.map((btn) => {
+              const badgeCount =
+                btn.key === 'artisans'
+                  ? pendingArtisansCount
+                  : btn.key === 'courses'
+                    ? pendingCoursesTotalCount
+                    : 0;
+              return (
+                <button
+                  key={btn.key}
+                  type="button"
+                  onClick={() => setTab(btn.key)}
+                  className={`flex items-center gap-2.5 px-3.5 h-10 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    tab === btn.key
+                      ? 'bg-[#8c5e43] text-white'
+                      : 'text-[#51443d] hover:bg-[#e8ded8]/60'
+                  }`}
+                >
+                  {btn.icon}
+                  <span>{btn.label}</span>
+                  {badgeCount > 0 && (
+                    <span
+                      className={`ml-auto px-1.5 py-0.5 rounded-full text-[11px] font-medium tabular-nums leading-none ${
+                        tab === btn.key
+                          ? 'bg-white/25 text-white'
+                          : 'bg-[#b35c44] text-white'
+                      }`}
+                    >
+                      {badgeCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </nav>
         </div>
 
@@ -881,6 +942,69 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
 
       {/* Main Content Area */}
       <main className="flex-1 p-5 md:p-10 max-w-6xl w-full mx-auto space-y-8">
+        {totalPendingReviewCount > 0 && (
+          <div className="bg-[#fcf5f2] border border-[#d8b4a0] rounded-xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-[#b35c44]/10 text-[#b35c44] flex items-center justify-center shrink-0">
+                <Bell className="w-4 h-4" />
+              </div>
+              <div className="text-xs text-[#3b2e26]">
+                <span className="font-semibold text-[#8c3f2b]">待審核即時通知：</span>
+                目前共有 <span className="font-semibold tabular-nums">{totalPendingReviewCount}</span> 項待處理申請，點擊右側按鈕可立即前往審批。
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {hasPermission('artisans') && pendingArtisansCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('artisans');
+                    setArtisanApprovalFilter('pending');
+                  }}
+                  className="px-3 h-8 rounded-lg bg-white border border-[#d8b4a0] text-xs font-medium text-[#8c3f2b] hover:bg-[#f7ebe6] cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+                >
+                  待審核新導師 ({pendingArtisansCount})
+                </button>
+              )}
+              {hasPermission('courses') && pendingCoursesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('courses');
+                    setCatalogSubTab('courses');
+                    setCourseApprovalFilter('pending_admin');
+                  }}
+                  className="px-3 h-8 rounded-lg bg-white border border-[#d8b4a0] text-xs font-medium text-[#8c3f2b] hover:bg-[#f7ebe6] cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+                >
+                  待批開班申請 ({pendingCoursesCount})
+                </button>
+              )}
+              {hasPermission('courses') && artisanConfirmedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('courses');
+                    setCatalogSubTab('courses');
+                    setCourseApprovalFilter('artisan_confirmed');
+                  }}
+                  className="px-3 h-8 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+                >
+                  職人已確認待上架 ({artisanConfirmedCount})
+                </button>
+              )}
+              {hasPermission('artisans') && !siteContent.contactSection.adminNotifyWhatsapp?.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setTab('artisans')}
+                  className="px-3 h-8 rounded-lg border border-dashed border-[#8c5e43]/50 text-xs font-medium text-[#70472d] hover:bg-white cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  設定通知 WhatsApp
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {tab === 'analytics' && hasPermission('analytics') && (
           <AdminAnalytics
             courses={courses}
@@ -1090,6 +1214,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         description: '',
                         materialsIncluded: '',
                         imageUrl: '',
+                        imageUrls: [],
                         imageVisible: true,
                         artisanId: defaultArt?.id || '',
                         artisanName: defaultArt?.name || '',
@@ -1383,6 +1508,14 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                                   <span className="text-[#51443d]">
                                     {c.isVisible ? '前台顯示中' : '未上架'}
                                   </span>
+                                  {resolveCourseImages(c).length > 1 && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="text-[#73594c] tabular-nums">
+                                        {resolveCourseImages(c).length} 張相片
+                                      </span>
+                                    </>
+                                  )}
                                 </div>
                                 <h3 className="text-base font-serif text-[#1b1c1c] truncate">{c.title}</h3>
                                 {(() => {
@@ -1882,6 +2015,83 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                 </div>
               </div>
 
+              {/* Admin WhatsApp Notification Config */}
+              {(() => {
+                const normalizedDigits = normalizeWhatsappDigits(adminWhatsappDraft);
+                const testWaHref = buildWhatsappLink(
+                  adminWhatsappDraft,
+                  `【${siteContent.brandName || '存心・傳意 工坊'}｜通知測試】管理員 WhatsApp 一鍵通知設定成功！`
+                );
+                const isSaved =
+                  (adminWhatsappDraft || '').trim() ===
+                  (siteContent.contactSection.adminNotifyWhatsapp || '').trim();
+                return (
+                  <div className="bg-white border border-[#e0d8d3] rounded-xl p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <MessageCircle className="w-4 h-4 text-[#2e6f40]" />
+                        <h3 className="text-sm font-semibold text-[#1b1c1c]">
+                          Admin 接收通知 WhatsApp 設定
+                        </h3>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap ${
+                            siteContent.contactSection.adminNotifyWhatsapp?.trim()
+                              ? 'bg-[#eef6f0] text-[#2e6f40] border border-[#b7dcc0]'
+                              : 'bg-[#fcf5f2] text-[#8c3f2b] border border-[#e8c8bc]'
+                          }`}
+                        >
+                          {siteContent.contactSection.adminNotifyWhatsapp?.trim()
+                            ? '已啟用一鍵通知'
+                            : '尚未設定號碼'}
+                        </span>
+                      </div>
+                      {normalizedDigits && (
+                        <span className="text-xs text-[#73594c] tabular-nums">
+                          WhatsApp 連結格式：wa.me/{normalizedDigits}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#51443d]">
+                      當導師提交「新職人登記」、「開班申請」或「最後確認課程」時，導師專區會自動顯示「一鍵 WhatsApp 通知管理員」按鈕。輸入香港 8 位數字會自動加上 852 區號（僅供後台通知用途，不會公開顯示）。
+                    </p>
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                      <input
+                        type="tel"
+                        value={adminWhatsappDraft}
+                        onChange={(e) => {
+                          setAdminWhatsappDraft(e.target.value);
+                          if (whatsappSaveMsg) setWhatsappSaveMsg('');
+                        }}
+                        placeholder="例如：9123 4567 或 85291234567"
+                        className="flex-1 max-w-sm h-10 px-3 rounded-lg border border-[#e0d8d3] bg-[#fcf9f8] text-sm text-[#1b1c1c] tabular-nums focus:outline-none focus:border-[#8c5e43]"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingWhatsapp || (isSaved && Boolean(whatsappSaveMsg))}
+                        onClick={() => void handleSaveAdminWhatsapp()}
+                        className="px-4 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        {savingWhatsapp ? '儲存中...' : '儲存通知號碼'}
+                      </button>
+                      {testWaHref && (
+                        <a
+                          href={testWaHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center gap-1.5 px-4 h-10 rounded-lg border border-[#2e6f40]/40 bg-[#eef6f0] text-xs font-medium text-[#2e6f40] hover:bg-[#dff0e3] whitespace-nowrap shrink-0"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          測試發送 WhatsApp
+                        </a>
+                      )}
+                    </div>
+                    {whatsappSaveMsg && (
+                      <p className="text-xs text-[#2e6f40] font-medium">{whatsappSaveMsg}</p>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Search & Approval Filter Bar */}
               <div className="bg-white border border-[#e0d8d3] rounded-lg p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-2">
@@ -2209,6 +2419,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                                 description: '',
                                 materialsIncluded: '',
                                 imageUrl: '',
+                                imageUrls: [],
                                 imageVisible: true,
                                 artisanId: activeArtisan.id,
                                 artisanName: activeArtisan.name,
@@ -3492,11 +3703,15 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   })
                 }
               />
-              <MediaPickerButton
-                label="課程封面圖片"
-                value={editingCourse.imageUrl || ''}
-                onChange={(url) => setEditingCourse({ ...editingCourse, imageUrl: url })}
-                category="course"
+              <CourseMultiMediaPicker
+                values={resolveCourseImages(editingCourse)}
+                onChange={(urls) =>
+                  setEditingCourse({
+                    ...editingCourse,
+                    imageUrls: urls,
+                    imageUrl: urls[0] || '',
+                  })
+                }
                 mediaAssets={mediaAssets}
                 onUploaded={(a) => setMediaAssets((prev) => [a, ...prev])}
               />
@@ -3660,7 +3875,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                       summary: editingCourse.summary || '',
                       description: editingCourse.description || '',
                       materialsIncluded: editingCourse.materialsIncluded || '含工坊材料與工具',
-                      imageUrl: editingCourse.imageUrl || '',
+                      imageUrl: resolveCourseImages(editingCourse)[0] || '',
+                      imageUrls: resolveCourseImages(editingCourse),
                       imageVisible: Boolean(editingCourse.imageVisible),
                       artisanId: editingCourse.artisanId || '',
                       artisanName: editingCourse.artisanName || '',
@@ -3732,7 +3948,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                       summary: editingCourse.summary || '',
                       description: editingCourse.description || '',
                       materialsIncluded: editingCourse.materialsIncluded || '含工坊材料與工具',
-                      imageUrl: editingCourse.imageUrl || '',
+                      imageUrl: resolveCourseImages(editingCourse)[0] || '',
+                      imageUrls: resolveCourseImages(editingCourse),
                       imageVisible: Boolean(editingCourse.imageVisible),
                       artisanId: editingCourse.artisanId || '',
                       artisanName: editingCourse.artisanName || '',
@@ -3806,7 +4023,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                       summary: editingCourse.summary || '',
                       description: editingCourse.description || '',
                       materialsIncluded: editingCourse.materialsIncluded || '含工坊材料與工具',
-                      imageUrl: editingCourse.imageUrl || '',
+                      imageUrl: resolveCourseImages(editingCourse)[0] || '',
+                      imageUrls: resolveCourseImages(editingCourse),
                       imageVisible: Boolean(editingCourse.imageVisible),
                       artisanId: editingCourse.artisanId || '',
                       artisanName: editingCourse.artisanName || '',

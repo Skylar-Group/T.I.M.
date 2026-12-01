@@ -84,6 +84,7 @@
         "description": { "type": "string", "maxLength": 4000 },
         "materialsIncluded": { "type": "string", "maxLength": 1000 },
         "imageUrl": { "type": "string", "maxLength": 300 },
+        "imageUrls": { "type": "array", "items": { "type": "string", "maxLength": 300 } },
         "imageVisible": { "type": "boolean" },
         "artisanId": { "type": "string", "maxLength": 128 },
         "artisanName": { "type": "string", "maxLength": 80 },

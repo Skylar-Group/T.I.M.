@@ -212,7 +212,7 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
           </button>
         </div>
 
-        <div className="grid grid-cols-7 gap-1.5 text-center">
+        <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center">
           {WEEKDAY_HEADERS.map((w, idx) => (
             <div
               key={w}

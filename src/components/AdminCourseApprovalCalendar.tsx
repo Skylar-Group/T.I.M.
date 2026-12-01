@@ -423,9 +423,13 @@ export const AdminCourseApprovalCalendar: React.FC<AdminCourseApprovalCalendarPr
           </div>
         )}
 
-        {/* 7-Column Calendar Grid */}
-        <div className="grid grid-cols-7 gap-2 text-center">
-          {WEEKDAY_HEADERS.map((w, idx) => (
+        {/* 7-Column Calendar Grid (horizontally scrollable on small mobile screens) */}
+        <p className="md:hidden text-[11px] text-[#73594c]">
+          提示：手機畫面可左右滑動檢視完整週曆，點擊任一日期可於下方檢視及批核當日課程。
+        </p>
+        <div className="overflow-x-auto -mx-1 px-1 pb-1">
+          <div className="min-w-[680px] lg:min-w-0 grid grid-cols-7 gap-2 text-center">
+            {WEEKDAY_HEADERS.map((w, idx) => (
             <div
               key={w}
               className={`text-xs font-medium py-1.5 rounded ${
@@ -578,6 +582,7 @@ export const AdminCourseApprovalCalendar: React.FC<AdminCourseApprovalCalendarPr
               </div>
             );
           })}
+          </div>
         </div>
       </div>
 

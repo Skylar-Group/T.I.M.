@@ -136,7 +136,7 @@ service cloud.firestore {
         'sessionDates', 'courseStatus', 'instructorPayPerSession', 'instructorFee', 'materialCost', 'sessionPayOverrides',
         'price', 'maxSeats', 'enrolledCount',
         'scheduleText', 'location', 'summary', 'description', 'materialsIncluded',
-        'imageUrl', 'imageVisible', 'artisanId', 'artisanName', 'isVisible', 'order', 'fieldVisibility',
+        'imageUrl', 'imageUrls', 'imageVisible', 'artisanId', 'artisanName', 'isVisible', 'order', 'fieldVisibility',
         'approvalStatus', 'reviewNote', 'lastEditedByRole', 'artisanConfirmedAt', 'publishedAt',
         'createdAt', 'updatedAt'
       ]) &&
@@ -162,6 +162,7 @@ service cloud.firestore {
       data.description is string && data.description.size() <= 4000 &&
       data.materialsIncluded is string && data.materialsIncluded.size() <= 1000 &&
       data.imageUrl is string && data.imageUrl.size() <= 300 &&
+      (!('imageUrls' in data) || (data.imageUrls is list && data.imageUrls.size() <= 8 && (data.imageUrls.size() == 0 || (data.imageUrls[0] is string && data.imageUrls[0].size() <= 300)))) &&
       data.imageVisible is bool &&
       data.artisanId is string && data.artisanId.size() <= 128 &&
       data.artisanName is string && data.artisanName.size() <= 80 &&
@@ -529,7 +530,7 @@ service cloud.firestore {
                 'title', 'category', 'level', 'duration', 'startTime', 'endTime', 'totalSessions',
                 'sessionDates', 'instructorPayPerSession', 'instructorFee', 'materialCost', 'sessionPayOverrides',
                 'maxSeats', 'scheduleText', 'location',
-                'summary', 'description', 'materialsIncluded', 'imageUrl', 'imageVisible',
+                'summary', 'description', 'materialsIncluded', 'imageUrl', 'imageUrls', 'imageVisible',
                 'artisanName', 'isVisible', 'approvalStatus', 'reviewNote', 'lastEditedByRole', 'updatedAt'
               ])
             )

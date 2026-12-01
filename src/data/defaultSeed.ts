@@ -120,6 +120,7 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
     subtitle: '無論是課程諮詢、企業團隊手作工作坊或空間包場合作，歡迎留下您的需求，我們將於 24 小時內回覆。',
     address: '台北市大同區赤峰街 49 巷 12 號 2 樓',
     phone: '02-2558-7410',
+    adminNotifyWhatsapp: '68226630',
     email: 'atelier@macraft.tw',
     hours: '週三至週日 10:30 – 19:30（週一、二公休養窯）',
     mapNote: '鄰近捷運雙連站 1 號出口步行 4 分鐘，教室備有完整圍裙與茶水。',

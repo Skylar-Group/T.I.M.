@@ -7,12 +7,14 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   Edit3,
   FileText,
   KeyRound,
   LogOut,
   MapPin,
+  MessageCircle,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -21,6 +23,12 @@ import {
   X,
 } from 'lucide-react';
 import { exportArtisanGuideToDocx } from '../utils/artisanGuideDocx';
+import {
+  buildArtisanRegisterWhatsappMsg,
+  buildCourseConfirmWhatsappMsg,
+  buildCourseProposalWhatsappMsg,
+  buildWhatsappLink,
+} from '../utils/whatsappNotify';
 import { ArtisanGuideModal, ArtisanGuideSection } from './ArtisanGuideSection';
 import { formatFrontAuthError } from '../lib/firebase';
 import {
@@ -56,14 +64,17 @@ import {
   formatDateWithWeekday,
 } from '../utils/scheduleUtils';
 import { resolveCourseSessionCost } from '../utils/costUtils';
+import { resolveCourseImages } from '../utils/courseImages';
 import { CalendarMultiDatePicker } from './CalendarMultiDatePicker';
 import { CleanNumberInput, OptionOrCustomField } from './FormControls';
+import { CourseMultiMediaPicker } from './CourseMultiMediaPicker';
 import { MediaImage } from './MediaImage';
 import { MediaPickerButton } from './MediaPickerButton';
 
 interface ArtisanPortalProps {
   activeArtisan: Artisan | null;
   brandName?: string;
+  adminNotifyWhatsapp?: string;
   onArtisanLogin: (artisan: Artisan) => void;
   onArtisanLogout: () => void;
   onExitToStorefront: () => void;
@@ -151,6 +162,7 @@ const ATTENDANCE_LABELS: Record<InstructorAttendanceStatus, string> = {
 export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
   activeArtisan,
   brandName,
+  adminNotifyWhatsapp,
   onArtisanLogin,
   onArtisanLogout,
   onExitToStorefront,
@@ -160,6 +172,12 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [downloadingGuide, setDownloadingGuide] = useState(false);
+  const [pendingWhatsappPrompt, setPendingWhatsappPrompt] = useState<{
+    title: string;
+    subtitle: string;
+    message: string;
+  } | null>(null);
+  const [copiedWaPrompt, setCopiedWaPrompt] = useState(false);
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [regName, setRegName] = useState('');
@@ -302,19 +320,27 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
     setAuthError('');
     setAuthLoading(true);
     try {
-      const artisan =
-        authTab === 'register'
-          ? await registerArtisanWithPhonePin({
-              name: regName,
-              phone,
-              pin,
-              specialty: regSpecialty,
-              yearsExperience: regYears,
-              defaultSessionPay: regDefaultPay,
-              quote: regQuote,
-              bio: regBio,
-            })
-          : await loginArtisanWithPhonePin(phone, pin);
+      const isNewRegistration = authTab === 'register';
+      const artisan = isNewRegistration
+        ? await registerArtisanWithPhonePin({
+            name: regName,
+            phone,
+            pin,
+            specialty: regSpecialty,
+            yearsExperience: regYears,
+            defaultSessionPay: regDefaultPay,
+            quote: regQuote,
+            bio: regBio,
+          })
+        : await loginArtisanWithPhonePin(phone, pin);
+      if (isNewRegistration) {
+        setCopiedWaPrompt(false);
+        setPendingWhatsappPrompt({
+          title: '職人登記完成！立即一鍵 WhatsApp 通知管理員',
+          subtitle: '點擊下方按鈕即可自動帶入您的註冊資料發送 WhatsApp 通知工坊管理員審核。',
+          message: buildArtisanRegisterWhatsappMsg(brandName, artisan),
+        });
+      }
       onArtisanLogin(artisan);
       setPin('');
     } catch (err) {
@@ -363,6 +389,7 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
       description: '',
       materialsIncluded: COURSE_MATERIALS_OPTIONS[0],
       imageUrl: '',
+      imageUrls: [],
       imageVisible: true,
       reviewNote: '',
     });
@@ -433,15 +460,30 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
           endTime: eTime,
         });
 
-      await submitCourseByArtisan(activeArtisan, {
+      const isRevision = Boolean(editingCourse.id);
+      const savedCourseDraft: Partial<Course> = {
         ...editingCourse,
         duration: computedDuration,
         scheduleText: computedSchedule,
         reviewNote:
           editingCourse.reviewNote?.trim() ||
-          (editingCourse.id
+          (isRevision
             ? '職人已更新開班內容並退回管理員審批'
             : '職人已提交新開班申請，待管理員審批'),
+      };
+      await submitCourseByArtisan(activeArtisan, savedCourseDraft);
+      setCopiedWaPrompt(false);
+      setPendingWhatsappPrompt({
+        title: isRevision
+          ? '課程方案已更新送審！立即一鍵 WhatsApp 通知管理員'
+          : '開班申請已送出！立即一鍵 WhatsApp 通知管理員',
+        subtitle: '點擊下方按鈕即會預填課程名稱、申請日子與時段，一鍵發送 WhatsApp 給管理員審批。',
+        message: buildCourseProposalWhatsappMsg(
+          brandName,
+          activeArtisan,
+          savedCourseDraft,
+          isRevision
+        ),
       });
       setEditingCourse(null);
       await loadArtisanWorkspace(activeArtisan);
@@ -457,11 +499,18 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
     if (!activeArtisan || !confirmingCourse) return;
     setConfirmSubmitting(true);
     try {
+      const confirmedTarget = confirmingCourse;
       await artisanConfirmCourseProposal(
-        confirmingCourse.id,
+        confirmedTarget.id,
         confirmNote.trim() ||
           '職人已完成最後確認（上課時間、日子、每堂課堂成本價格及課程內容無誤），交由管理員安排正式上架。'
       );
+      setCopiedWaPrompt(false);
+      setPendingWhatsappPrompt({
+        title: '已完成最後確認！立即一鍵 WhatsApp 通知管理員上架',
+        subtitle: '管理員收到通知後即可設定對外學費並安排正式公開上架。',
+        message: buildCourseConfirmWhatsappMsg(brandName, activeArtisan, confirmedTarget),
+      });
       setConfirmingCourse(null);
       setConfirmNote('');
       await loadArtisanWorkspace(activeArtisan);
@@ -827,6 +876,23 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {artisanApproval === 'pending' && !pendingWhatsappPrompt && (() => {
+              const waHref = buildWhatsappLink(
+                adminNotifyWhatsapp,
+                buildArtisanRegisterWhatsappMsg(brandName, activeArtisan)
+              );
+              return waHref ? (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-lg border border-[#8c5e43]/40 bg-[#f6f3f2] text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/60 whitespace-nowrap shrink-0"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 text-[#8c5e43]" />
+                  WhatsApp 通知審核資格
+                </a>
+              ) : null;
+            })()}
             <button
               type="button"
               onClick={() => openNewCourseModal()}
@@ -882,6 +948,72 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* One-Click WhatsApp Notification Banner after Registration / Course Submission / Final Confirmation */}
+      {pendingWhatsappPrompt && (() => {
+        const waHref = buildWhatsappLink(adminNotifyWhatsapp, pendingWhatsappPrompt.message);
+        return (
+          <div className="bg-white border border-[#8c5e43]/40 rounded-lg p-5 shadow-warm space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-[#f6f3f2] text-[#8c5e43] flex items-center justify-center shrink-0">
+                  <MessageCircle className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-sm md:text-base font-medium text-[#1b1c1c]">
+                    {pendingWhatsappPrompt.title}
+                  </h2>
+                  <p className="text-xs text-[#51443d]">
+                    {pendingWhatsappPrompt.subtitle}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingWhatsappPrompt(null)}
+                className="p-1 rounded hover:bg-[#f6f3f2] text-[#73594c] cursor-pointer shrink-0"
+                aria-label="關閉通知提示"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              {waHref ? (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-5 h-10 rounded-lg bg-[#8c5e43] text-white text-xs font-medium hover:bg-[#73594c] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  一鍵 WhatsApp 通知管理員
+                </a>
+              ) : (
+                <span className="text-xs text-[#70472d] bg-[#fcf9f8] border border-[#e0d8d3] px-3 py-2 rounded-lg">
+                  管理員尚未於後台設定通知專用 WhatsApp 號碼，請先複製下方通知內容發送給工坊管理員。
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(pendingWhatsappPrompt.message);
+                    setCopiedWaPrompt(true);
+                  } catch {
+                    setCopiedWaPrompt(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 h-10 rounded-lg border border-[#e0d8d3] bg-[#fcf9f8] text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/50 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {copiedWaPrompt ? '已複製通知內容' : '複製通知內容'}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Prominent Alert for Pending Artisan Final Confirmations */}
       {countByStatus.pending_artisan_confirm > 0 && (
@@ -1132,6 +1264,11 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                             <span className="text-xs text-[#51443d]">
                               · {course.isVisible ? '前台架上公開中' : '尚未上架'}
                             </span>
+                            {resolveCourseImages(course).length > 1 && (
+                              <span className="text-xs text-[#73594c] tabular-nums">
+                                · {resolveCourseImages(course).length} 張相片
+                              </span>
+                            )}
                           </div>
                           <h3 className="text-xl font-serif text-[#1b1c1c]">{course.title}</h3>
                           <p className="text-xs text-[#73594c]">{meta.desc}</p>
@@ -1217,6 +1354,30 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                       </span>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {(approval === 'pending_admin' || approval === 'artisan_confirmed') && (() => {
+                          const cardMsg =
+                            approval === 'artisan_confirmed'
+                              ? buildCourseConfirmWhatsappMsg(brandName, activeArtisan, course)
+                              : buildCourseProposalWhatsappMsg(
+                                  brandName,
+                                  activeArtisan,
+                                  course,
+                                  false
+                                );
+                          const cardWaHref = buildWhatsappLink(adminNotifyWhatsapp, cardMsg);
+                          return cardWaHref ? (
+                            <a
+                              href={cardWaHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3.5 h-9 rounded-lg border border-[#8c5e43]/40 bg-[#f6f3f2] text-xs font-medium text-[#70472d] hover:bg-[#e8ded8]/60 whitespace-nowrap shrink-0"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 text-[#8c5e43]" />
+                              WhatsApp 通知管理員
+                            </a>
+                          ) : null;
+                        })()}
+
                         {approval === 'pending_artisan_confirm' && (
                           <button
                             type="button"
@@ -2236,11 +2397,15 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                 placeholder="輸入課程所需材料與工具說明..."
               />
 
-              <MediaPickerButton
-                label="課程封面圖片"
-                value={editingCourse.imageUrl || ''}
-                onChange={(url) => setEditingCourse({ ...editingCourse, imageUrl: url })}
-                category="course"
+              <CourseMultiMediaPicker
+                values={resolveCourseImages(editingCourse)}
+                onChange={(urls) =>
+                  setEditingCourse({
+                    ...editingCourse,
+                    imageUrls: urls,
+                    imageUrl: urls[0] || '',
+                  })
+                }
                 mediaAssets={mediaAssets}
                 onUploaded={(asset) => setMediaAssets((prev) => [asset, ...prev])}
               />

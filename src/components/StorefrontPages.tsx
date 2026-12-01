@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   MapPin,
+  MessageCircle,
   Send,
   Users,
   X,
@@ -24,7 +25,10 @@ import {
   PublicPageKey,
   SiteContent,
 } from '../types/atelier';
+import { resolveCourseImages } from '../utils/courseImages';
 import { calculateTimeRangeDisplay, formatDateWithWeekday } from '../utils/scheduleUtils';
+import { buildGeneralInquiryWhatsappMsg, buildWhatsappLink } from '../utils/whatsappNotify';
+import { CourseImageSlider } from './CourseImageSlider';
 import { HeroSlider } from './HeroSlider';
 import { MediaImage } from './MediaImage';
 import { OptionOrCustomField } from './FormControls';
@@ -463,6 +467,15 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
     const showDescription = isFieldVisible(fv, 'description') && Boolean(selectedCourse.description);
     const showMaterials =
       isFieldVisible(fv, 'materialsIncluded') && Boolean(selectedCourse.materialsIncluded);
+    const detailImages = resolveCourseImages(selectedCourse);
+    const showDetailMedia = Boolean(selectedCourse.imageVisible && detailImages.length > 0);
+    const courseInquiryWaHref = buildWhatsappLink(
+      siteContent.contactSection.adminNotifyWhatsapp || '68226630',
+      buildGeneralInquiryWhatsappMsg(siteContent.brandName, {
+        courseTitle: selectedCourse.title,
+        category: selectedCourse.category,
+      })
+    );
 
     return (
       <div className="max-w-[1280px] mx-auto px-5 md:px-12 py-12 md:py-16 space-y-12">
@@ -476,19 +489,13 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
         </button>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-          {selectedCourse.imageVisible && (
-            <div className="lg:col-span-7 rounded-lg overflow-hidden border border-[#e0d8d3] bg-[#fcf9f8] shadow-warm flex items-center justify-center">
-              <MediaImage
-                src={selectedCourse.imageUrl}
-                alt={selectedCourse.title}
-                className="w-full h-auto max-h-[680px] object-contain block"
-              />
-            </div>
+          {showDetailMedia && (
+            <CourseImageSlider images={detailImages} altTitle={selectedCourse.title} />
           )}
 
           <div
             className={`${
-              selectedCourse.imageVisible ? 'lg:col-span-5' : 'lg:col-span-12'
+              showDetailMedia ? 'lg:col-span-5' : 'lg:col-span-12'
             } bg-white border border-[#e0d8d3] rounded-lg p-8 shadow-warm flex flex-col justify-between space-y-6`}
           >
             <div className="space-y-4">
@@ -594,6 +601,19 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
               >
                 {remaining === 0 ? '本梯次名額已滿' : '立即報名與選擇繳費方式'}
               </button>
+              {courseInquiryWaHref && (
+                <div className="flex justify-center pt-0.5">
+                  <a
+                    href={courseInquiryWaHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 h-9 rounded-lg text-xs font-medium text-[#73594c] hover:text-[#70472d] hover:bg-[#f6f3f2] transition-colors whitespace-nowrap"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 text-[#8c5e43]" />
+                    對課程有疑問？WhatsApp 查詢
+                  </a>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -829,6 +849,7 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
                 const durationDisplay = getCourseTimeDisplay(course);
                 const courseStatus = course.courseStatus || 'recruiting';
                 const sortedDates = [...(course.sessionDates || [])].filter(Boolean).sort();
+                const coursePhotoCount = resolveCourseImages(course).length;
                 const metaItems = [
                   isFieldVisible(fv, 'courseStatus')
                     ? { key: 'status', text: COURSE_STATUS_LABEL[courseStatus], className: 'text-[#8c5e43] font-medium' }
@@ -841,6 +862,9 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
                     : null,
                   isFieldVisible(fv, 'level') && course.level
                     ? { key: 'lvl', text: course.level }
+                    : null,
+                  coursePhotoCount > 1
+                    ? { key: 'photos', text: `${coursePhotoCount} 張相片`, className: 'tabular-nums' }
                     : null,
                 ].filter((x): x is { key: string; text: string; className?: string } => Boolean(x));
 
@@ -1095,6 +1119,7 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
               const durationDisplay = getCourseTimeDisplay(course);
               const courseStatus = course.courseStatus || 'recruiting';
               const sortedDates = [...(course.sessionDates || [])].filter(Boolean).sort();
+              const coursePhotoCount = resolveCourseImages(course).length;
               const metaItems = [
                 isFieldVisible(fv, 'courseStatus')
                   ? { key: 'status', text: COURSE_STATUS_LABEL[courseStatus], className: 'text-[#8c5e43] font-medium' }
@@ -1111,6 +1136,9 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
                       text: remaining > 0 ? `餘 ${remaining} 席` : '已額滿',
                       className: 'text-[#b0704c] tabular-nums',
                     }
+                  : null,
+                coursePhotoCount > 1
+                  ? { key: 'photos', text: `${coursePhotoCount} 張相片`, className: 'tabular-nums' }
                   : null,
               ].filter(
                 (x): x is { key: string; text: string; className?: string } => Boolean(x)
@@ -1467,7 +1495,7 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
                   </div>
                 )}
                 {(showPhone || showEmail || showMapNote) && (
-                  <div className="pt-2 border-t border-[#e0d8d3] space-y-1">
+                  <div className="pt-2 border-t border-[#e0d8d3] space-y-2">
                     {showPhone && (
                       <p className="tabular-nums">電話：{siteContent.contactSection.phone}</p>
                     )}
@@ -1477,6 +1505,27 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
                         {siteContent.contactSection.mapNote}
                       </p>
                     )}
+                    {(() => {
+                      const contactWaHref = buildWhatsappLink(
+                        siteContent.contactSection.adminNotifyWhatsapp || '68226630',
+                        buildGeneralInquiryWhatsappMsg(siteContent.brandName, {
+                          pageLabel: '聯絡與預約查詢',
+                        })
+                      );
+                      return contactWaHref ? (
+                        <div className="pt-2">
+                          <a
+                            href={contactWaHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 h-9 rounded-lg border border-[#e0d8d3] bg-[#fcf9f8] text-[#51443d] text-xs font-medium hover:border-[#8c5e43] hover:text-[#70472d] hover:bg-white transition-colors whitespace-nowrap"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 text-[#8c5e43]" />
+                            WhatsApp 即時聯絡查詢
+                          </a>
+                        </div>
+                      ) : null;
+                    })()}
                   </div>
                 )}
               </div>
