@@ -4215,6 +4215,22 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   className="w-full h-11 px-3.5 rounded-lg border border-[#e0d8d3] text-sm tracking-[0.2em] tabular-nums focus:outline-none focus:border-[#8c5e43]"
                 />
               </label>
+              <label className="block space-y-1.5 sm:col-span-2">
+                <span className="block text-xs font-medium text-[#51443d]">
+                  前台顯示次序（數字越小越靠前；有招生中課程的導師會依此次序優先排前，未有開班者自動排後並隨機顯示）
+                </span>
+                <CleanNumberInput
+                  min={1}
+                  value={editingArtisan.order ?? 1}
+                  onChange={(val) =>
+                    setEditingArtisan({
+                      ...editingArtisan,
+                      order: Math.max(1, val || 1),
+                    })
+                  }
+                  placeholder="例如：1"
+                />
+              </label>
             </div>
             <OptionOrCustomField
               label="專長領域"

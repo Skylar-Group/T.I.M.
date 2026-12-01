@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -115,7 +115,7 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
   const visibleCourses = courses.filter(
     (c) => c.isVisible && (!c.approvalStatus || c.approvalStatus === 'approved')
   );
-  const visibleArtisans = artisans.filter(
+  const rawVisibleArtisans = artisans.filter(
     (a) => a.isVisible && (!a.approvalStatus || a.approvalStatus === 'approved')
   );
   const visibleGallery = galleryWorks.filter((g) => g.isVisible);
@@ -126,6 +126,47 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
         (artisan.id && c.artisanId === artisan.id) ||
         (c.artisanName && c.artisanName.trim() === artisan.name.trim())
     );
+
+  const getRecruitingCoursesForArtisan = (artisan: Artisan) =>
+    getCoursesForArtisan(artisan).filter(
+      (c) => (c.courseStatus || 'recruiting') === 'recruiting'
+    );
+
+  const artisanIdsKey = artisans.map((a) => a.id).join('|');
+  const randomArtisanRankMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of artisans) {
+      map.set(a.id, Math.random());
+    }
+    return map;
+  }, [artisanIdsKey, page]);
+
+  const visibleArtisans = useMemo(() => {
+    const withRecruiting: Artisan[] = [];
+    const withoutRecruiting: Artisan[] = [];
+
+    for (const art of rawVisibleArtisans) {
+      if (getRecruitingCoursesForArtisan(art).length > 0) {
+        withRecruiting.push(art);
+      } else {
+        withoutRecruiting.push(art);
+      }
+    }
+
+    withRecruiting.sort((a, b) => {
+      const orderDiff = (a.order ?? 9999) - (b.order ?? 9999);
+      if (orderDiff !== 0) return orderDiff;
+      return a.name.localeCompare(b.name, 'zh-Hant');
+    });
+
+    withoutRecruiting.sort((a, b) => {
+      const rankA = randomArtisanRankMap.get(a.id) ?? 0;
+      const rankB = randomArtisanRankMap.get(b.id) ?? 0;
+      return rankA - rankB;
+    });
+
+    return [...withRecruiting, ...withoutRecruiting];
+  }, [rawVisibleArtisans, visibleCourses, randomArtisanRankMap]);
 
   const renderArtisanModal = () => {
     if (!viewingArtisan) return null;
@@ -1364,6 +1405,7 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
           {visibleArtisans.map((artisan) => {
             const afv = artisan.fieldVisibility;
             const artisanCourses = getCoursesForArtisan(artisan);
+            const recruitingCourses = getRecruitingCoursesForArtisan(artisan);
             const metaItems = [
               isFieldVisible(afv, 'specialty') && artisan.specialty
                 ? { key: 'spec', text: artisan.specialty }
@@ -1427,7 +1469,15 @@ export const StorefrontPages: React.FC<StorefrontPagesProps> = ({
 
                   <div className="pt-3 border-t border-[#e0d8d3] flex flex-wrap items-center justify-between gap-3">
                     <span className="text-xs text-[#73594c] tabular-nums">
-                      目前公開開辦課程：{artisanCourses.length} 門
+                      {recruitingCourses.length > 0
+                        ? `招生中課程：${recruitingCourses.length} 門${
+                            artisanCourses.length > recruitingCourses.length
+                              ? ` · 共 ${artisanCourses.length} 門公開課程`
+                              : ''
+                          }`
+                        : artisanCourses.length > 0
+                        ? `公開課程 ${artisanCourses.length} 門 · 暫無招生中課程`
+                        : '目前暫無開班課程'}
                     </span>
                     <button
                       type="button"
