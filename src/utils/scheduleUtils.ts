@@ -95,3 +95,87 @@ export function buildScheduleText(params: {
   }
   return parts.join(' · ').slice(0, 160);
 }
+
+export function timeStringToMinutes(timeStr?: string): number | null {
+  if (!timeStr || !/^\d{1,2}:\d{2}$/.test(timeStr.trim())) return null;
+  const [h, m] = timeStr.trim().split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+export function minutesToTimeString(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function isTimeRangeWithinSlot(
+  startTime: string | undefined,
+  endTime: string | undefined,
+  slot: { startTime: string; endTime: string }
+): boolean {
+  const s = timeStringToMinutes(startTime);
+  const e = timeStringToMinutes(endTime);
+  const slotS = timeStringToMinutes(slot.startTime);
+  const slotE = timeStringToMinutes(slot.endTime);
+  if (s === null || e === null || slotS === null || slotE === null) return false;
+  if (e <= s || slotE <= slotS) return false;
+  return s >= slotS && e <= slotE;
+}
+
+export function mergeTimeSlots(
+  slots: Array<{ startTime: string; endTime: string }>
+): Array<{ start: number; end: number }> {
+  const intervals = slots
+    .map((slot) => ({
+      start: timeStringToMinutes(slot.startTime),
+      end: timeStringToMinutes(slot.endTime),
+    }))
+    .filter(
+      (item): item is { start: number; end: number } =>
+        item.start !== null && item.end !== null && item.end > item.start
+    )
+    .sort((a, b) => a.start - b.start);
+
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const iv of intervals) {
+    const last = merged[merged.length - 1];
+    if (!last || iv.start > last.end) {
+      merged.push({ ...iv });
+    } else {
+      last.end = Math.max(last.end, iv.end);
+    }
+  }
+  return merged;
+}
+
+export function isTimeRangeValidForDateSlots(
+  startTime: string | undefined,
+  endTime: string | undefined,
+  dateSlots: Array<{ startTime: string; endTime: string }>
+): boolean {
+  const s = timeStringToMinutes(startTime);
+  const e = timeStringToMinutes(endTime);
+  if (s === null || e === null || e <= s) return false;
+  if (dateSlots.length === 0) return false;
+  const merged = mergeTimeSlots(dateSlots);
+  return merged.some((iv) => s >= iv.start && e <= iv.end);
+}
+
+export function findContainingStudioSlot<
+  T extends { id: string; startTime: string; endTime: string }
+>(startTime: string | undefined, endTime: string | undefined, slots: T[]): T | undefined {
+  const exact = slots.find((s) => s.startTime === startTime && s.endTime === endTime);
+  if (exact) return exact;
+  const containing = slots.filter((s) => isTimeRangeWithinSlot(startTime, endTime, s));
+  if (containing.length === 0) return undefined;
+  return [...containing].sort((a, b) => {
+    const durA = (timeStringToMinutes(a.endTime) ?? 0) - (timeStringToMinutes(a.startTime) ?? 0);
+    const durB = (timeStringToMinutes(b.endTime) ?? 0) - (timeStringToMinutes(b.startTime) ?? 0);
+    return durA - durB;
+  })[0];
+}
+

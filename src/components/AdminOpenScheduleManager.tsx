@@ -670,7 +670,7 @@ export const AdminOpenScheduleManager: React.FC<AdminOpenScheduleManagerProps> =
             <div>
               <h4 className="text-lg font-serif text-[#1b1c1c]">步驟 1：設置工坊開放開課時段</h4>
               <p className="text-xs text-[#51443d]">
-                設定可供導師申請開班的時間區間（例如早課、午課、晚課或自訂教室時段），停用後導師將不會看到該時段。
+                設定可供導師申請開班的開放時段區間（可設為全日或半日等長時段，導師申請時可於該區間內自訂較短的實際上課時間與時數）；停用後導師將不會看到該時段。
               </p>
             </div>
           </div>

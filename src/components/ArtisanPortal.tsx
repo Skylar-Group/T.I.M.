@@ -61,7 +61,12 @@ import {
 import {
   buildScheduleText,
   calculateTimeRangeDisplay,
+  findContainingStudioSlot,
   formatDateWithWeekday,
+  isTimeRangeValidForDateSlots,
+  isTimeRangeWithinSlot,
+  minutesToTimeString,
+  timeStringToMinutes,
 } from '../utils/scheduleUtils';
 import { resolveCourseSessionCost } from '../utils/costUtils';
 import { resolveCourseImages } from '../utils/courseImages';
@@ -406,6 +411,12 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
 
     const sTime = editingCourse.startTime || '14:00';
     const eTime = editingCourse.endTime || '17:00';
+    const timeRangeCheck = calculateTimeRangeDisplay(sTime, eTime);
+    if (!timeRangeCheck.isValid) {
+      setCourseModalError('請確認下課結束時間必須晚於開始上課時間。');
+      return;
+    }
+
     const openDateKeys = Object.keys(studioOpenSchedule.openDates);
     const activeSlots = studioOpenSchedule.timeSlots.filter((s) => s.isActive);
     const selectedDates = (editingCourse.sessionDates || []).filter(Boolean);
@@ -423,22 +434,26 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
         return;
       }
       if (activeSlots.length > 0) {
-        const matchedSlot = activeSlots.find(
-          (s) => s.startTime === sTime && s.endTime === eTime
-        );
-        if (!matchedSlot) {
-          setCourseModalError('請從工坊已開放的開課時段選項中點選一個上課時段。');
-          return;
-        }
         const incompatibleDates = selectedDates.filter((d) => {
           const entry = studioOpenSchedule.openDates[d];
           if (!entry) return true;
-          if (!entry.slotIds || entry.slotIds.length === 0) return false;
-          return !entry.slotIds.includes(matchedSlot.id);
+          const dateSlots =
+            !entry.slotIds || entry.slotIds.length === 0
+              ? activeSlots
+              : activeSlots.filter((s) => entry.slotIds.includes(s.id));
+          return !isTimeRangeValidForDateSlots(sTime, eTime, dateSlots);
         });
         if (incompatibleDates.length > 0) {
+          const sampleEntry = studioOpenSchedule.openDates[incompatibleDates[0]];
+          const sampleSlots =
+            sampleEntry && sampleEntry.slotIds && sampleEntry.slotIds.length > 0
+              ? activeSlots.filter((s) => sampleEntry.slotIds.includes(s.id))
+              : activeSlots;
+          const allowedText =
+            sampleSlots.map((s) => `${s.label}(${s.startTime}-${s.endTime})`).join('、') ||
+            '未指定時段';
           setCourseModalError(
-            `${incompatibleDates.map(formatDateWithWeekday).join('、')} 並未開放「${matchedSlot.label}」，請改選該日開放的時段或更換上課日期。`
+            `${incompatibleDates.map(formatDateWithWeekday).join('、')} 開放範圍為：${allowedText}。實際上課時間（${sTime}-${eTime}）必須落於該日開放時段之內，請調整上課時間或更換日期。`
           );
           return;
         }
@@ -1138,7 +1153,7 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
 
                 {activeSlots.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="text-[#73594c] font-medium">工坊開放時段：</span>
+                    <span className="text-[#73594c] font-medium">工坊開放時段（可於時段內自訂實際授課時數）：</span>
                     {activeSlots.map((slot) => (
                       <span
                         key={slot.id}
@@ -2087,10 +2102,10 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                 const openDateKeys = Object.keys(studioOpenSchedule.openDates).sort();
                 const hasOpenDates = openDateKeys.length > 0;
                 const selectedDates = editingCourse.sessionDates || [];
-                const matchedSlot = activeSlots.find(
-                  (s) =>
-                    s.startTime === (editingCourse.startTime || '') &&
-                    s.endTime === (editingCourse.endTime || '')
+                const matchedSlot = findContainingStudioSlot(
+                  editingCourse.startTime,
+                  editingCourse.endTime,
+                  activeSlots
                 );
                 const todayStr = new Date().toISOString().slice(0, 10);
                 const upcomingOpenDates = openDateKeys.filter((d) => d >= todayStr);
@@ -2104,6 +2119,24 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                     return entry.slotIds.includes(slot.id);
                   });
                 };
+
+                const hasTimeOutOfOpenRange =
+                  studioOpenSchedule.restrictArtisanToOpenDates &&
+                  activeSlots.length > 0 &&
+                  selectedDates.length > 0 &&
+                  selectedDates.some((d) => {
+                    const entry = studioOpenSchedule.openDates[d];
+                    if (!entry) return true;
+                    const dateSlots =
+                      !entry.slotIds || entry.slotIds.length === 0
+                        ? activeSlots
+                        : activeSlots.filter((s) => entry.slotIds.includes(s.id));
+                    return !isTimeRangeValidForDateSlots(
+                      editingCourse.startTime,
+                      editingCourse.endTime,
+                      dateSlots
+                    );
+                  });
 
                 return (
                   <div className="space-y-4">
@@ -2183,6 +2216,8 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                         timeSlots={studioOpenSchedule.timeSlots}
                         restrictToOpenDates={studioOpenSchedule.restrictArtisanToOpenDates}
                         selectedSlotId={matchedSlot?.id}
+                        selectedStartTime={editingCourse.startTime}
+                        selectedEndTime={editingCourse.endTime}
                         onTotalSessionsChange={(nextTotal) => {
                           const nextSchedule = buildScheduleText({
                             sessionDates: editingCourse.sessionDates,
@@ -2215,14 +2250,19 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                       />
                     </div>
 
-                    {/* Clear Selectable Studio Open Time Slots */}
-                    <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-4 space-y-3">
+                    {/* Clear Selectable Studio Open Time Slots + Custom Sub-Range Actual Hours */}
+                    <div className="bg-[#fcf9f8] border border-[#e0d8d3] rounded-lg p-4 space-y-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-[#70472d]">
-                          2. 選擇開課時段（點擊即可自動帶入開始與結束時間） *
-                        </p>
-                        <span className="text-xs text-[#70472d] tabular-nums">
-                          目前設定：
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-medium text-[#70472d]">
+                            2. 選擇開放時段並設定實際上課時間與時數 *
+                          </p>
+                          <p className="text-[11px] text-[#73594c]">
+                            先點選開放時段卡以帶入允許範圍，再於下方調整實際上課／下課時間（無須佔滿整個開放時段）。
+                          </p>
+                        </div>
+                        <span className="text-xs font-medium text-[#70472d] tabular-nums">
+                          實際授課：
                           {calculateTimeRangeDisplay(
                             editingCourse.startTime || '14:00',
                             editingCourse.endTime || '17:00'
@@ -2233,7 +2273,17 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                       {activeSlots.length > 0 && (
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                           {activeSlots.map((slot) => {
-                            const isSelectedSlot = matchedSlot?.id === slot.id;
+                            const isExactSlot =
+                              slot.startTime === (editingCourse.startTime || '') &&
+                              slot.endTime === (editingCourse.endTime || '');
+                            const isWithinSlot =
+                              !isExactSlot &&
+                              isTimeRangeWithinSlot(
+                                editingCourse.startTime,
+                                editingCourse.endTime,
+                                slot
+                              );
+                            const isSelectedSlot = matchedSlot?.id === slot.id || isExactSlot;
                             const compatible = isSlotOpenForSelectedDates(slot);
                             const calc = calculateTimeRangeDisplay(slot.startTime, slot.endTime);
                             return (
@@ -2266,12 +2316,16 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="text-xs font-medium">{slot.label}</span>
-                                  {isSelectedSlot ? (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/20 text-white">
-                                      已選用
+                                  {isExactSlot ? (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/20 text-white whitespace-nowrap">
+                                      完整時段
+                                    </span>
+                                  ) : isWithinSlot && isSelectedSlot ? (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/20 text-white whitespace-nowrap">
+                                      於此時段內授課
                                     </span>
                                   ) : !compatible ? (
-                                    <span className="text-[10px] text-[#ba1a1a]">
+                                    <span className="text-[10px] text-[#ba1a1a] whitespace-nowrap">
                                       部分已選日未開放
                                     </span>
                                   ) : null}
@@ -2300,12 +2354,99 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                         </div>
                       )}
 
-                      {/* Show manual time inputs when custom times are allowed or no studio slots defined */}
-                      {(!studioOpenSchedule.restrictArtisanToOpenDates ||
-                        activeSlots.length === 0) && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[#e0d8d3]">
+                      {/* Always allow customizing actual class start/end hours (within open slot when restricted) */}
+                      <div className="pt-3 border-t border-[#e0d8d3] space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-[#51443d]">
+                            自訂實際開課時間與時數（只需落於上述開放時段範圍內）
+                          </span>
+                          {matchedSlot && (
+                            <span className="text-[11px] text-[#70472d] tabular-nums">
+                              目前開放區間上限：{matchedSlot.label} {matchedSlot.startTime}-{matchedSlot.endTime}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-[#73594c]">快選課堂時數：</span>
+                          {[
+                            { mins: 90, label: '1.5 小時' },
+                            { mins: 120, label: '2 小時' },
+                            { mins: 150, label: '2.5 小時' },
+                            { mins: 180, label: '3 小時' },
+                            { mins: 240, label: '4 小時' },
+                          ].map((preset) => {
+                            const currentStartM =
+                              timeStringToMinutes(editingCourse.startTime) ??
+                              timeStringToMinutes(matchedSlot?.startTime) ??
+                              14 * 60;
+                            const currentEndM = timeStringToMinutes(editingCourse.endTime);
+                            const isActiveDur =
+                              currentEndM !== null && currentEndM - currentStartM === preset.mins;
+
+                            return (
+                              <button
+                                key={preset.mins}
+                                type="button"
+                                onClick={() => {
+                                  const slotStartM = matchedSlot
+                                    ? timeStringToMinutes(matchedSlot.startTime)
+                                    : null;
+                                  const slotEndM = matchedSlot
+                                    ? timeStringToMinutes(matchedSlot.endTime)
+                                    : null;
+
+                                  let startM =
+                                    timeStringToMinutes(editingCourse.startTime) ??
+                                    slotStartM ??
+                                    14 * 60;
+
+                                  if (slotStartM !== null && slotEndM !== null) {
+                                    if (startM < slotStartM || startM >= slotEndM) {
+                                      startM = slotStartM;
+                                    }
+                                    if (startM + preset.mins > slotEndM) {
+                                      startM = Math.max(slotStartM, slotEndM - preset.mins);
+                                    }
+                                  }
+
+                                  const endM =
+                                    slotEndM !== null
+                                      ? Math.min(slotEndM, startM + preset.mins)
+                                      : Math.min(23 * 60 + 55, startM + preset.mins);
+                                  const nextStart = minutesToTimeString(startM);
+                                  const nextEnd = minutesToTimeString(endM);
+                                  const calc = calculateTimeRangeDisplay(nextStart, nextEnd);
+                                  const nextSchedule = buildScheduleText({
+                                    sessionDates: editingCourse.sessionDates,
+                                    totalSessions: editingCourse.totalSessions,
+                                    startTime: nextStart,
+                                    endTime: nextEnd,
+                                    fallbackText: editingCourse.scheduleText,
+                                  });
+                                  setEditingCourse({
+                                    ...editingCourse,
+                                    startTime: nextStart,
+                                    endTime: nextEnd,
+                                    duration: calc.fullDisplay || editingCourse.duration,
+                                    scheduleText: nextSchedule,
+                                  });
+                                }}
+                                className={`px-2.5 h-7 rounded-lg border text-[11px] font-medium tabular-nums cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                                  isActiveDur
+                                    ? 'bg-[#8c5e43] text-white border-[#8c5e43]'
+                                    : 'bg-white border-[#e0d8d3] text-[#70472d] hover:bg-[#e8ded8]/60'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                           <label className="block space-y-1">
-                            <span className="block text-xs text-[#51443d]">開始上課時間</span>
+                            <span className="block text-xs text-[#51443d]">開始上課時間 *</span>
                             <input
                               type="time"
                               value={editingCourse.startTime || '14:00'}
@@ -2331,7 +2472,7 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                             />
                           </label>
                           <label className="block space-y-1">
-                            <span className="block text-xs text-[#51443d]">下課結束時間</span>
+                            <span className="block text-xs text-[#51443d]">下課結束時間 *</span>
                             <input
                               type="time"
                               value={editingCourse.endTime || '17:00'}
@@ -2357,7 +2498,13 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                             />
                           </label>
                         </div>
-                      )}
+
+                        {hasTimeOutOfOpenRange && (
+                          <p className="text-xs text-[#ba1a1a]">
+                            提示：目前設定的上課時間（{editingCourse.startTime}-{editingCourse.endTime}）超出部分已選日期的開放時段範圍，請調整起訖時間或更換日期。
+                          </p>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );

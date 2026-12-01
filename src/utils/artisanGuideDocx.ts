@@ -88,7 +88,7 @@ export const ARTISAN_GUIDE_STEPS: ArtisanGuideStep[] = [
     screenLocation: '開班申請視窗（月曆與時段區）',
     callouts: [
       { num: '①', label: '在月曆點選管理員已開放的「上課日子」' },
-      { num: '②', label: '點選下方「開課時段」卡片（自動帶入時間）' },
+      { num: '②', label: '點選開放時段卡片，並於範圍內自訂實際開課時間與時數' },
     ],
   },
   {

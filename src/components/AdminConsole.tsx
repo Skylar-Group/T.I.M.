@@ -106,6 +106,9 @@ import {
   buildScheduleText,
   calculateTimeRangeDisplay,
   formatDateWithWeekday,
+  isTimeRangeWithinSlot,
+  minutesToTimeString,
+  timeStringToMinutes,
 } from '../utils/scheduleUtils';
 import { buildWhatsappLink, normalizeWhatsappDigits } from '../utils/whatsappNotify';
 import { AdminAccounting } from './AdminAccounting';
@@ -3487,6 +3490,13 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                         const isMatched =
                           editingCourse.startTime === slot.startTime &&
                           editingCourse.endTime === slot.endTime;
+                        const isWithin =
+                          !isMatched &&
+                          isTimeRangeWithinSlot(
+                            editingCourse.startTime,
+                            editingCourse.endTime,
+                            slot
+                          );
                         return (
                           <button
                             key={slot.id}
@@ -3511,15 +3521,64 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                             className={`px-2.5 h-7 rounded-full text-[11px] font-medium tabular-nums cursor-pointer border ${
                               isMatched
                                 ? 'bg-[#8c5e43] text-white border-[#8c5e43]'
+                                : isWithin
+                                ? 'bg-[#e8ded8] border-[#8c5e43]/60 text-[#70472d]'
                                 : 'bg-white border-[#e0d8d3] text-[#70472d] hover:bg-[#e8ded8]/60'
                             }`}
                           >
                             {slot.label} {slot.startTime}-{slot.endTime}
+                            {isWithin ? '（含此課程）' : ''}
                           </button>
                         );
                       })}
                   </div>
                 )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[#73594c]">快選課堂時數：</span>
+                  {[
+                    { mins: 90, label: '1.5 小時' },
+                    { mins: 120, label: '2 小時' },
+                    { mins: 150, label: '2.5 小時' },
+                    { mins: 180, label: '3 小時' },
+                    { mins: 240, label: '4 小時' },
+                  ].map((preset) => {
+                    const startM = timeStringToMinutes(editingCourse.startTime || '12:00') ?? 12 * 60;
+                    const endM = timeStringToMinutes(editingCourse.endTime || '13:15');
+                    const isActiveDur = endM !== null && endM - startM === preset.mins;
+                    return (
+                      <button
+                        key={preset.mins}
+                        type="button"
+                        onClick={() => {
+                          const nextStart = minutesToTimeString(startM);
+                          const nextEnd = minutesToTimeString(Math.min(23 * 60 + 55, startM + preset.mins));
+                          const calc = calculateTimeRangeDisplay(nextStart, nextEnd);
+                          const nextSchedule = buildScheduleText({
+                            sessionDates: editingCourse.sessionDates,
+                            totalSessions: editingCourse.totalSessions,
+                            startTime: nextStart,
+                            endTime: nextEnd,
+                            fallbackText: editingCourse.scheduleText,
+                          });
+                          setEditingCourse({
+                            ...editingCourse,
+                            startTime: nextStart,
+                            endTime: nextEnd,
+                            duration: calc.fullDisplay || editingCourse.duration,
+                            scheduleText: nextSchedule,
+                          });
+                        }}
+                        className={`px-2.5 h-7 rounded-lg text-[11px] font-medium tabular-nums cursor-pointer border ${
+                          isActiveDur
+                            ? 'bg-[#8c5e43] text-white border-[#8c5e43]'
+                            : 'bg-white border-[#e0d8d3] text-[#70472d] hover:bg-[#e8ded8]/60'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <label className="block space-y-1">
                     <span className="block text-xs text-[#51443d]">開始上課時間</span>

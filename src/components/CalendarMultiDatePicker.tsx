@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Clock, Lock, X } from 'lucide-react';
 import { OpenDateEntry, StudioTimeSlot } from '../types/atelier';
-import { formatDateWithWeekday } from '../utils/scheduleUtils';
+import { formatDateWithWeekday, isTimeRangeValidForDateSlots } from '../utils/scheduleUtils';
 import { getHkLunarLabel, getHkPublicHoliday } from '../utils/hkCalendar';
 
 interface CalendarMultiDatePickerProps {
@@ -13,6 +13,8 @@ interface CalendarMultiDatePickerProps {
   timeSlots?: StudioTimeSlot[];
   restrictToOpenDates?: boolean;
   selectedSlotId?: string;
+  selectedStartTime?: string;
+  selectedEndTime?: string;
 }
 
 const WEEKDAY_HEADERS = ['日', '一', '二', '三', '四', '五', '六'];
@@ -26,6 +28,8 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
   timeSlots,
   restrictToOpenDates = false,
   selectedSlotId,
+  selectedStartTime,
+  selectedEndTime,
 }) => {
   const activeSlots = useMemo(
     () => (timeSlots || []).filter((s) => s.isActive),
@@ -237,8 +241,11 @@ export const CalendarMultiDatePicker: React.FC<CalendarMultiDatePickerProps> = (
             const openEntry = openDatesMap?.[iso];
             const dateSlots = resolveDateSlots(openEntry);
             const isOpenDay = Boolean(openEntry) && dateSlots.length > 0;
-            const matchesSelectedSlot =
-              !selectedSlotId || !isOpenDay || dateSlots.some((s) => s.id === selectedSlotId);
+            const matchesSelectedSlot = !isOpenDay
+              ? true
+              : selectedStartTime && selectedEndTime
+              ? isTimeRangeValidForDateSlots(selectedStartTime, selectedEndTime, dateSlots)
+              : !selectedSlotId || dateSlots.some((s) => s.id === selectedSlotId);
             const isBlocked = restrictToOpenDates && hasConfiguredOpenDates && !isOpenDay;
             const isSunday = new Date(viewYear, viewMonth, day).getDay() === 0;
             const hkHoliday = getHkPublicHoliday(iso);
