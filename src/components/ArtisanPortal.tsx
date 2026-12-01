@@ -188,7 +188,6 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
   const [regName, setRegName] = useState('');
   const [regSpecialty, setRegSpecialty] = useState('赤陶手拉坯・礦物釉藥');
   const [regYears, setRegYears] = useState<number>(3);
-  const [regDefaultPay, setRegDefaultPay] = useState<number>(1000);
   const [regQuote, setRegQuote] = useState('');
   const [regBio, setRegBio] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
@@ -333,7 +332,6 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
             pin,
             specialty: regSpecialty,
             yearsExperience: regYears,
-            defaultSessionPay: regDefaultPay,
             quote: regQuote,
             bio: regBio,
           })
@@ -697,19 +695,6 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                 />
 
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium text-[#51443d]">
-                    預設每堂課堂成本價格（含導師薪酬及原材料成本，HK$）
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={regDefaultPay}
-                    onChange={(e) => setRegDefaultPay(Number(e.target.value))}
-                    className="w-full h-11 px-3.5 rounded-lg bg-white border border-[#e0d8d3] text-sm tabular-nums focus:outline-none focus:border-[#8c5e43]"
-                  />
-                </label>
-
-                <label className="block space-y-1">
                   <span className="text-xs font-medium text-[#51443d]">職人代表引言（選填）</span>
                   <input
                     type="text"
@@ -879,8 +864,9 @@ export const ArtisanPortal: React.FC<ArtisanPortalProps> = ({
                 {activeArtisan.name}
               </h1>
               <p className="text-xs text-[#51443d] tabular-nums">
-                電話：{activeArtisan.phone || '—'} · 專長：{activeArtisan.specialty || '未填寫'} ·
-                參考基準課堂成本：HK$ {(activeArtisan.defaultSessionPay ?? 0).toLocaleString()} / 堂（各課程可獨立設定不同薪酬）
+                電話：{activeArtisan.phone || '—'} · 專長：{activeArtisan.specialty || '未填寫'}
+                {(activeArtisan.defaultSessionPay ?? 0) > 0 &&
+                  ` · 參考基準課堂成本：HK$ ${(activeArtisan.defaultSessionPay ?? 0).toLocaleString()} / 堂（各課程可獨立設定不同薪酬）`}
               </p>
               {activeArtisan.reviewNote && artisanApproval !== 'approved' && (
                 <p className="text-xs text-[#70472d] bg-[#f6f3f2] px-3 py-1.5 rounded border border-[#e0d8d3] inline-block">

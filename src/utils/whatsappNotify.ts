@@ -31,9 +31,13 @@ export function buildArtisanRegisterWhatsappMsg(
     `聯絡電話：${artisan.phone || '未填寫'}`,
     `工藝專長：${artisan.specialty || '未填寫'}`,
     `資歷年數：${artisan.yearsExperience ?? 0} 年`,
-    `預設課堂成本：HK$ ${(artisan.defaultSessionPay ?? 0).toLocaleString()} / 堂`,
+    (artisan.defaultSessionPay ?? 0) > 0
+      ? `預設課堂成本：HK$ ${(artisan.defaultSessionPay ?? 0).toLocaleString()} / 堂`
+      : null,
     '已於系統完成職人登記，請管理員於後台「導師資料管理」審核公開簡介，謝謝！',
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function buildCourseProposalWhatsappMsg(

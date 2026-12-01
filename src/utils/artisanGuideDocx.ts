@@ -42,7 +42,7 @@ export const ARTISAN_GUIDE_STEPS: ArtisanGuideStep[] = [
     screenLocation: '新職人登記註冊分頁',
     callouts: [
       { num: '①', label: '切換至「新職人登記註冊」' },
-      { num: '②', label: '填寫姓名、專長與預設課堂成本' },
+      { num: '②', label: '填寫姓名、專長與資歷簡介' },
       { num: '③', label: '輸入手提電話 ＋ 6 位 PIN 碼，按「完成登記」' },
     ],
   },
@@ -501,9 +501,9 @@ export function renderArtisanStepMockupCanvas(stepNumber: number): HTMLCanvasEle
     drawInputBox(ctx, 352, 226, 276, '職人姓名／稱呼 *', '例如：陳清和', 38);
     drawInputBox(ctx, 650, 226, 276, '工藝資歷年數', '3', 38);
     drawInputBox(ctx, 352, 296, 276, '工藝專長領域', '赤陶手拉坯・礦物釉藥 ▼', 38);
-    drawInputBox(ctx, 650, 296, 276, '預設每堂課堂成本 (HK$)', '1000', 38);
+    drawInputBox(ctx, 650, 296, 276, '職人代表引言（選填）', '雙手與泥土對話...', 38);
     drawInputBox(ctx, 352, 368, 574, '個人創作背景與簡介', '簡介擅長技法與創作理念...', 64);
-    drawCalloutTag(ctx, '2', '填寫個人資料與成本', 268, 330, 328, 330, 'right');
+    drawCalloutTag(ctx, '2', '填寫個人簡介與專長', 268, 330, 328, 330, 'right');
 
     drawInputBox(ctx, 332, 480, 296, '手提電話號碼 *', '9123 4567', 42);
     drawInputBox(ctx, 652, 480, 296, '6 位數數字 PIN 碼 *', '• • • • • •', 42);
